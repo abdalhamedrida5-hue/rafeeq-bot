@@ -533,6 +533,17 @@ def poll():
             print("poll error", type(e).__name__, flush=True)
             time.sleep(5)
 
+
+DEMO_PAGE = """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>معاينة ودجت رفيق</title>
+<style>body{font-family:system-ui,-apple-system,Tahoma,sans-serif;background:#fff;color:#111;margin:0;padding:40px;line-height:1.9}
+h1{font-size:20px;margin:0 0 8px}p{color:#555;margin:0 0 6px}.note{color:#8b949e;font-size:13px;margin-top:20px}</style></head><body>
+<h1>معاينة ودجت رفيق</h1>
+<p>ده شكل الودجت على موقعك. اضغط الدايرة اللي تحت على الشمال واكتب سؤال.</p>
+<p class="note">الكود: __KEY__</p>
+<script src="__API__/widget.js" data-key="__KEY__" data-api="__API__"></script>
+</body></html>"""
+
 def api_chat(data):
     key = (data.get("key") or "").strip()[:40]
     session = (data.get("session") or "anon").strip()[:40]
@@ -576,6 +587,13 @@ class H(BaseHTTPRequestHandler):
             return
         if path == "/widget.js":
             self._send(200, WIDGET_JS, "application/javascript; charset=utf-8")
+            return
+        if path == "/demo":
+            key = (urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("key") or [""])[0]
+            if not get_client(key):
+                self._send(404, "الكود ده مش متعرف عندنا", "text/plain; charset=utf-8")
+                return
+            self._send(200, DEMO_PAGE.replace("__KEY__", html.escape(key)).replace("__API__", PUBLIC_URL))
             return
         self._send(200, "ok", "text/plain; charset=utf-8")
 
