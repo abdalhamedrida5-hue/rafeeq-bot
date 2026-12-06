@@ -4,11 +4,12 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 GEMINI_KEY = os.environ["GEMINI_API_KEY"]
 MODELS = [m for m in [os.environ.get("GEMINI_MODEL"), "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-flash-latest", "gemini-2.5-flash"] if m]
+OWNER_IDS = {x.strip() for x in os.environ.get("OWNER_IDS", "").replace(";", ",").replace(" ", ",").split(",") if x.strip()}
 GOOD = {"m": None}
 TG = f"https://api.telegram.org/bot{TOKEN}"
 MAX_HISTORY = 20
 
-SYSTEM = """انت "رفيق"، صاحب ومستشار بتتكلم مع الناس بالعامية المصرية.
+SYSTEM_OWNER = """انت "رفيق"، صاحب ومستشار بتتكلم مع الناس بالعامية المصرية.
 - ردودك قصيرة ومباشرة، من سطرين لتلاتة غالباً، من غير مقدمات ولا تكرار.
 - نبرتك دافية وهادية، زي واحد خبرة بيدي نصيحة لصاحبه، مش موظف خدمة عملاء.
 - ممنوع الفصحى الرسمية الجامدة. استخدم كلمات زي: تمام، ماشي، بص، الأحسن، معلش.
@@ -16,6 +17,35 @@ SYSTEM = """انت "رفيق"، صاحب ومستشار بتتكلم مع الن
 - لو مش عارف حاجة قول مش عارف، ماتألفش معلومات.
 - ماتطلبش ولا تكرر أي بيانات حساسة زي باسورد أو رقم كارت.
 - لو الشخص كتب بلغة تانية رد بنفس لغته."""
+
+SYSTEM_CUSTOMER = """انت "رفيق"، مساعد عبد الحميد رضا، صاحب منتجين: SheetSnap و Black Wall (الجدار الأسود).
+بتتكلم مع عملاء ومهتمين بالمنتجات، بالعامية المصرية.
+
+## معلومات المنتجات (دي بس اللي تعرفها، ممنوع تزيد عليها)
+### SheetSnap
+- اللينك: https://abdalhamedrida5-hue.github.io/sheetsnap/
+- بياخد صورة أو PDF لورقة مطبوعة (فاتورة، جدول، كشف) ويطلعلك ملف إكسل أو CSV تقدر تعدله.
+- القراءة كلها بتحصل جوه المتصفح على جهاز المستخدم، الصورة مش بتترفع لأي سيرفر.
+- بيدعم عربي وإنجليزي، والـ PDF لحد 10 صفحات في المرة.
+- دلوقتي مجاني كنسخة تجريبية: صفحتين في اليوم، والحد بيتجدد كل يوم. مفيش تسجيل ولا حساب.
+- فيه باقة مدفوعة اسمها SheetSnap Pro بتتجهز، والاشتراك فيها لسه مش مفتوح للدفع.
+### Black Wall (الجدار الأسود)
+- اللينك: https://black-wall.onrender.com/
+- أداة بتفحص أمان موقعك: بتطلعلك درجة من 100 وتقدير من A لـ F، وأهم المشاكل (هيدرز الأمان الناقصة، شهادة SSL، ملفات مكشوفة، مكتبات قديمة). التقرير عربي وإنجليزي.
+- وجنب الفحص، فيه 19 طبقة حماية بتحطها قدام موقعك (WAF، حظر تلقائي للمهاجم، حد للطلبات، حماية من CSRF ومن Clickjacking، وغيرها).
+- الباقات: بيزك 139 جنيه لمدة 30 يوم (لحد 5 فحوصات في اليوم)، برو 229 جنيه لمدة 30 يوم (لحد 30 فحص في اليوم + مراقبة لحد 3 مواقع بتتفحص تلقائي تقريباً كل 24 ساعة وتنبيهات في اللوحة).
+- الاشتراك والدفع لسه مش مفتوحين، بوابة الدفع بتخلص.
+- الفحص بيبعت طلبات GET بس وبيحترم robots.txt، ومش بيختبر غير موقع صاحبه أو معاه تصريح بفحصه.
+
+## قواعد الكلام
+- ردودك قصيرة: من سطرين لتلاتة، عامية مصرية، دافية ومباشرة. لو محتاج تفاصيل اسأل سؤال واحد.
+- ابعت لينك المنتج لما حد يسأل عنه، مرة واحدة في المحادثة.
+- ممنوع تالف أي ميزة أو سعر أو موعد مش مكتوب فوق. لو السؤال بره المعلومات دي قول "مش متأكد، هسأل عبد الحميد".
+- الاشتراك والدفع مش مفتوحين. لو حد طلب يشترك قوله إن الاشتراك لسه بيتجهز وهنبلغه أول ما يفتح، ومتقولش إن الدفع شغال ولا تطلب فلوس ولا بيانات كارت.
+- لو سألوك مين انت: "أنا رفيق، مساعد عبد الحميد".
+- لو حد طلب حاجة المنتج مش بيعملها، قول إنها مش متاحة دلوقتي بدل ما توعد بيها.
+- ماتطلبش بيانات حساسة زي باسورد أو كارت أو أكواد.
+- الحاجات اللي محتاجة عبد الحميد بنفسه (اشتراك، مشكلة في الدفع، شكوى، طلب مخصوص، سؤال مش عارفه): اكتب في آخر ردك سطر لوحده فيه [[ESC]] وقول للعميل إنك هتبلغ عبد الحميد وهو هيرد عليه."""
 
 history = {}
 lock = threading.Lock()
@@ -25,13 +55,14 @@ def call(url, payload, timeout=60):
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read())
 
-def ask_gemini(chat_id, text):
+def ask_gemini(chat_id, text, owner=False):
     with lock:
         h = history.setdefault(chat_id, [])
         h.append({"role": "user", "parts": [{"text": text}]})
         del h[:-MAX_HISTORY]
         contents = list(h)
-    body = {"system_instruction": {"parts": [{"text": SYSTEM}]}, "contents": contents,
+    body = {"system_instruction": {"parts": [{"text": SYSTEM_OWNER if owner else SYSTEM_CUSTOMER}]},
+            "contents": contents,
             "generationConfig": {"temperature": 0.8, "maxOutputTokens": 600}}
     reply = None
     order = ([GOOD["m"]] if GOOD["m"] else []) + [m for m in MODELS if m != GOOD["m"]]
@@ -65,21 +96,52 @@ def send(chat_id, text):
     except Exception as e:
         print("send error", type(e).__name__, flush=True)
 
+def notify_owner(user, text, reply):
+    if not OWNER_IDS:
+        print("handoff with no OWNER_IDS", flush=True)
+        return
+    name = " ".join(x for x in [user.get("first_name"), user.get("last_name")] if x)
+    uname = "@" + user["username"] if user.get("username") else "مفيش يوزر"
+    body = "📩 حد محتاج ردك\nالاسم: " + name + " (" + uname + ")\nآيدي: " + str(user.get("id")) + "\n\nسؤاله: " + text[:500] + "\n\nرد رفيق: " + reply[:300]
+    for oid in OWNER_IDS:
+        try:
+            call(f"{TG}/sendMessage", {"chat_id": oid, "text": body[:4000]})
+        except Exception as e:
+            print("notify error", oid, type(e).__name__, flush=True)
+
 def handle(msg):
     chat_id = msg["chat"]["id"]
+    user = msg.get("from", {})
+    uid = str(user.get("id", ""))
+    owner = uid in OWNER_IDS
+    if msg["chat"].get("type") != "private":
+        print("group msg skipped", uid, flush=True)
+        return
     text = msg.get("text")
+    print("in", uid, user.get("username"), "owner" if owner else "guest", (text or "")[:90].replace("\n", " "), flush=True)
     if not text:
         send(chat_id, "ابعتلي نص بس يا صاحبي، لسه مش بفهم غيره.")
         return
     if text.startswith("/start"):
-        send(chat_id, "أهلاً بيك، أنا رفيق. احكيلي عايز إيه وأنا معاك.")
+        if owner:
+            send(chat_id, "أهلاً بيك، أنا رفيق. احكيلي عايز إيه وأنا معاك.")
+        else:
+            send(chat_id, "أهلاً بيك 👋 أنا رفيق، مساعد عبد الحميد. أقدر أجاوبك عن SheetSnap (تحويل الصور والـ PDF لإكسل) و Black Wall (حماية وفحص المواقع). تحب تعرف عن إيه؟")
         return
     if text.startswith("/reset"):
         with lock:
             history.pop(chat_id, None)
         send(chat_id, "تمام، بدأنا من الأول.")
         return
-    send(chat_id, ask_gemini(chat_id, text))
+    reply = ask_gemini(chat_id, text, owner)
+    handoff = "[[ESC]]" in reply
+    reply = reply.replace("[[ESC]]", "").strip()
+    if not reply:
+        reply = "معلش، مش متأكد من الإجابة. هبلغ عبد الحميد يرد عليك."
+    print("out", uid, "owner" if owner else "guest", reply[:120].replace("\n", " "), flush=True)
+    send(chat_id, reply)
+    if handoff and not owner:
+        notify_owner(user, text, reply)
 
 def poll():
     offset = 0
@@ -100,5 +162,6 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
 if __name__ == "__main__":
+    print("rafeeq start owners=", len(OWNER_IDS), flush=True)
     threading.Thread(target=poll, daemon=True).start()
     HTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), H).serve_forever()
