@@ -155,6 +155,7 @@ def notify_owner(user, text, reply):
     for oid in OWNER_IDS:
         try:
             call(f"{TG}/sendMessage", {"chat_id": oid, "text": body[:4000]})
+            print("notify ok", oid, flush=True)
         except Exception as e:
             print("notify error", oid, type(e).__name__, flush=True)
 
@@ -187,7 +188,7 @@ def handle(msg):
     reply = reply.replace("[[ESC]]", "").strip()
     if not reply:
         reply = "معلش، مش متأكد من الإجابة. هبلغ عبد الحميد يرد عليك."
-    print("out", uid, "owner" if owner else "guest", reply[:120].replace("\n", " "), flush=True)
+    print("out", uid, "owner" if owner else "guest", "esc" if handoff else "noesc", reply[:160].replace("\n", " "), flush=True)
     send(chat_id, reply)
     if handoff and not owner:
         notify_owner(user, text, reply)
