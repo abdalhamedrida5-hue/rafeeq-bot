@@ -3,7 +3,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 GEMINI_KEY = os.environ["GEMINI_API_KEY"]
-MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.0-flash")
+MODELS = [m for m in [os.environ.get("GEMINI_MODEL"), "gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-flash-lite", "gemini-2.0-flash"] if m]
+GOOD = {"m": None}
 TG = f"https://api.telegram.org/bot{TOKEN}"
 MAX_HISTORY = 20
 
@@ -30,14 +31,26 @@ def ask_gemini(chat_id, text):
         h.append({"role": "user", "parts": [{"text": text}]})
         del h[:-MAX_HISTORY]
         contents = list(h)
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent?key={GEMINI_KEY}"
     body = {"system_instruction": {"parts": [{"text": SYSTEM}]}, "contents": contents,
             "generationConfig": {"temperature": 0.8, "maxOutputTokens": 600}}
-    try:
-        data = call(url, body)
-        reply = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-    except Exception as e:
-        print("gemini error", type(e).__name__, flush=True)
+    reply = None
+    order = ([GOOD["m"]] if GOOD["m"] else []) + [m for m in MODELS if m != GOOD["m"]]
+    for model in order:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
+        try:
+            data = call(url, body)
+            reply = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+            GOOD["m"] = model
+            break
+        except urllib.error.HTTPError as e:
+            try:
+                msg = json.loads(e.read()).get("error", {}).get("message", "")[:200].replace(GEMINI_KEY, "***")
+            except Exception:
+                msg = ""
+            print("gemini", model, "HTTP", e.code, msg, flush=True)
+        except Exception as e:
+            print("gemini", model, type(e).__name__, flush=True)
+    if reply is None:
         with lock:
             h.pop()
         return "معلش، حصلت مشكلة عندي دلوقتي. جرب تاني بعد شوية."
