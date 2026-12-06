@@ -1,5 +1,5 @@
-import os, json, time, threading, urllib.request, urllib.error
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import os, json, time, threading, urllib.request, urllib.error, urllib.parse, secrets, html, re
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 GEMINI_KEY = os.environ["GEMINI_API_KEY"]
@@ -19,6 +19,11 @@ def load_clients():
 CONF = load_clients()
 CLIENTS = CONF["clients"]
 DEFAULT_CODE = CONF.get("default") or next(iter(CLIENTS))
+STORE_URL = (os.environ.get("UPSTASH_REDIS_REST_URL") or "").rstrip("/")
+STORE_TOKEN = os.environ.get("UPSTASH_REDIS_REST_TOKEN") or ""
+DYNAMIC = {}
+PUBLIC_URL = os.environ.get("PUBLIC_URL", "https://rafeeq-bot.onrender.com")
+REGISTER_CODE = os.environ.get("REGISTER_CODE") or ""
 
 SYSTEM_OWNER = """انت "رفيق"، صاحب ومستشار بتتكلم مع الناس بالعامية المصرية.
 - ردودك قصيرة ومباشرة، من سطرين لتلاتة غالباً، من غير مقدمات ولا تكرار.
@@ -61,6 +66,107 @@ def customer_system(c):
         + RULES.replace("{owner}", c["owner_name"]).replace("{name}", c["name"])
     )
 
+
+def store_ready():
+    return bool(STORE_URL and STORE_TOKEN)
+
+def store_get(key):
+    if not store_ready():
+        return None
+    try:
+        req = urllib.request.Request(STORE_URL + "/get/" + urllib.parse.quote(key), headers={"Authorization": "Bearer " + STORE_TOKEN})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.loads(r.read()).get("result")
+    except Exception as e:
+        print("store get error", type(e).__name__, flush=True)
+        return None
+
+def store_set(key, value):
+    if not store_ready():
+        return False
+    try:
+        req = urllib.request.Request(STORE_URL + "/set/" + urllib.parse.quote(key), data=str(value).encode(),
+                                     headers={"Authorization": "Bearer " + STORE_TOKEN}, method="POST")
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.loads(r.read()).get("result") == "OK"
+    except Exception as e:
+        print("store set error", type(e).__name__, flush=True)
+        return False
+
+def store_sadd(key, member):
+    if not store_ready():
+        return False
+    try:
+        req = urllib.request.Request(STORE_URL + "/sadd/" + urllib.parse.quote(key) + "/" + urllib.parse.quote(member),
+                                     headers={"Authorization": "Bearer " + STORE_TOKEN})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return True
+    except Exception as e:
+        print("store sadd error", type(e).__name__, flush=True)
+        return False
+
+def store_members(key):
+    if not store_ready():
+        return []
+    try:
+        req = urllib.request.Request(STORE_URL + "/smembers/" + urllib.parse.quote(key), headers={"Authorization": "Bearer " + STORE_TOKEN})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.loads(r.read()).get("result") or []
+    except Exception as e:
+        print("store smembers error", type(e).__name__, flush=True)
+        return []
+
+def get_client(code):
+    if code in CLIENTS:
+        return CLIENTS[code]
+    return DYNAMIC.get(code)
+
+def all_clients():
+    merged = dict(CLIENTS)
+    merged.update(DYNAMIC)
+    return merged
+
+def refresh_dynamic():
+    if not store_ready():
+        return
+    codes = store_members("rafeeq:clients")
+    for code in codes:
+        if code in DYNAMIC:
+            continue
+        raw = store_get("rafeeq:client:" + code)
+        if not raw:
+            continue
+        try:
+            c = json.loads(raw)
+            c["code"] = code
+            DYNAMIC[code] = c
+        except Exception:
+            print("client parse error", code, flush=True)
+    print("dynamic clients", len(DYNAMIC), flush=True)
+
+def save_client(code, client):
+    DYNAMIC[code] = client
+    if store_ready():
+        store_set("rafeeq:client:" + code, json.dumps(client, ensure_ascii=False))
+        store_sadd("rafeeq:clients", code)
+        return True
+    try:
+        with open("/tmp/rafeeq_clients.json", "w", encoding="utf-8") as f:
+            json.dump(DYNAMIC, f, ensure_ascii=False)
+    except Exception:
+        pass
+    return False
+
+def load_local_clients():
+    try:
+        with open("/tmp/rafeeq_clients.json", encoding="utf-8") as f:
+            data = json.load(f)
+        for k, v in data.items():
+            DYNAMIC[k] = v
+        print("local clients loaded", len(DYNAMIC), flush=True)
+    except Exception:
+        pass
+
 history = {}
 bindings = {}
 lock = threading.Lock()
@@ -99,7 +205,7 @@ def load_bindings():
         pass
 
 def bind(chat_id, code):
-    if code in CLIENTS:
+    if get_client(code):
         bindings[str(chat_id)] = code
         if str(chat_id) not in OWNER_IDS:
             save_bindings()
@@ -108,7 +214,11 @@ def bind(chat_id, code):
 
 def client_for(chat_id):
     code = bindings.get(str(chat_id), DEFAULT_CODE)
-    return code, CLIENTS[code]
+    c = get_client(code)
+    if not c:
+        code = DEFAULT_CODE
+        c = CLIENTS[DEFAULT_CODE]
+    return code, c
 
 def call(url, payload, timeout=60):
     req = urllib.request.Request(url, json.dumps(payload).encode(), {"Content-Type": "application/json"})
@@ -175,6 +285,127 @@ def notify(targets, code, client, user, text, reply):
         except Exception as e:
             print("notify error", oid, type(e).__name__, flush=True)
 
+
+RATE = {}
+RATE_LOCK = threading.Lock()
+
+def allow(key, session):
+    now = time.time()
+    with RATE_LOCK:
+        bucket = RATE.setdefault(key + "|" + session, [])
+        bucket[:] = [t for t in bucket if now - t < 3600]
+        if len(bucket) >= 30:
+            return False
+        bucket.append(now)
+        day = RATE.setdefault(key + "|day", [])
+        day[:] = [t for t in day if now - t < 86400]
+        if len(day) >= 400:
+            return False
+        day.append(now)
+    return True
+
+REGISTER_PAGE = """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>سجّل نشاطك في رفيق</title>
+<style>
+body{font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;background:#0d1117;color:#e6edf3;margin:0;padding:24px;line-height:1.7}
+.wrap{max-width:640px;margin:0 auto}
+h1{font-size:22px;margin:0 0 6px}p.sub{color:#9aa4b2;margin:0 0 20px}
+label{display:block;margin:14px 0 6px;font-weight:600}
+input,textarea{width:100%;box-sizing:border-box;background:#161b22;border:1px solid #30363d;color:#e6edf3;border-radius:8px;padding:10px;font:inherit}
+textarea{min-height:130px}
+button{margin-top:18px;background:#238636;color:#fff;border:0;border-radius:8px;padding:12px 20px;font-size:16px;cursor:pointer}
+.hint{color:#8b949e;font-size:13px;margin-top:4px}
+</style></head><body><div class="wrap">
+<h1>سجّل نشاطك في رفيق</h1>
+<p class="sub">اكتب بيانات نشاطك، ورفيق هيرد على عملائك بالنيابة عنك، وتاخد كود تحطه في موقعك.</p>
+<form method="POST" action="/register">
+<label>اسم النشاط</label><input name="name" required maxlength="80" placeholder="مثال: مطعم النوبارية">
+<label>اسمك</label><input name="owner_name" required maxlength="60" placeholder="مثال: عبد الحميد">
+<label>كل حاجة عن نشاطك</label>
+<textarea name="facts" required maxlength="4000" placeholder="المنتجات، الأسعار، المواعيد، العنوان، اللينكات، أي حاجة العميل ممكن يسأل عنها"></textarea>
+<div class="hint">اكتب بالتفصيل، لأن رفيق مش هيقول غير اللي مكتوب هنا.</div>
+<label>أسلوب الردود (اختياري)</label><input name="style" maxlength="200" placeholder="مثال: ردود قصيرة ومصرية، أو رسمية شوية">
+<label>آيدي تليجرام بتاعك (اختياري)</label><input name="escalate_to" maxlength="30" placeholder="لو سيبتها فاضية، الأسئلة الصعبة هتوصلك عن طريق رفيق">
+<div class="hint">تعرف الآيدي من بوت @userinfobot على تليجرام.</div>
+__CODE__
+<button type="submit">سجّل</button>
+</form></div></body></html>"""
+
+def register_page():
+    code_field = ""
+    if REGISTER_CODE:
+        code_field = '<label>كود التسجيل</label><input name="code" required maxlength="40"><div class="hint">خده من صاحب رفيق.</div>'
+    return REGISTER_PAGE.replace("__CODE__", code_field)
+
+RESULT_PAGE = """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>تم التسجيل</title>
+<style>body{font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;background:#0d1117;color:#e6edf3;margin:0;padding:24px;line-height:1.8}
+.wrap{max-width:680px;margin:0 auto}h1{font-size:22px}code{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px;display:block;white-space:pre-wrap;word-break:break-all;direction:ltr;text-align:left;font-size:13px}
+a{color:#58a6ff}</style></head><body><div class="wrap">
+<h1>تم تسجيل __NAME__ ✅</h1>
+<p>كودك: <b>__CODE__</b> — احتفظ بيه.</p>
+<p>١. لينك البوت على تليجرام (تقدر تبعته لعملائك):</p><code>__LINK__</code>
+<p>٢. كود الودجت لموقعك (حطه قبل نهاية body):</p><code>__SNIPPET__</code>
+<p>أول ما حد يكتب، رفيق بيرد من بيانات نشاطك بس. الأسئلة اللي مش عارفها هتوصلك على تليجرام.</p>
+</div></body></html>"""
+
+WIDGET_JS = """(function(){
+var s=document.currentScript; var key=s&&s.getAttribute('data-key'); if(!key) return;
+var api=s.getAttribute('data-api')||location.origin;
+var sid=localStorage.getItem('rafeeq_sid')||Math.random().toString(36).slice(2);
+localStorage.setItem('rafeeq_sid',sid);
+var btn=document.createElement('div');
+btn.textContent='\\uD83D\\uDCAC';
+btn.style.cssText='position:fixed;bottom:18px;left:18px;width:56px;height:56px;border-radius:50%;background:#238636;color:#fff;font-size:26px;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.3);z-index:2147483000';
+var box=document.createElement('div');
+box.style.cssText='position:fixed;bottom:84px;left:18px;width:320px;max-width:88vw;height:420px;background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:14px;display:none;flex-direction:column;overflow:hidden;font-family:system-ui,Tahoma,sans-serif;z-index:2147483000;direction:rtl';
+box.innerHTML='<div style="padding:10px 14px;background:#161b22;border-bottom:1px solid #30363d;font-weight:600">رفيق</div><div id="rf-log" style="flex:1;overflow:auto;padding:10px;font-size:14px"></div><div style="display:flex;border-top:1px solid #30363d"><input id="rf-in" placeholder="اكتب سؤالك..." style="flex:1;border:0;padding:12px;background:#0d1117;color:#e6edf3;font:inherit"><button id="rf-send" style="border:0;background:#238636;color:#fff;padding:0 16px;font:inherit;cursor:pointer">\u0625\u0631\u0633\u0627\u0644</button></div>';
+document.body.appendChild(btn); document.body.appendChild(box);
+function add(t,who){var d=document.createElement('div');d.textContent=t;d.style.cssText='margin:6px 0;padding:8px 10px;border-radius:10px;max-width:85%;white-space:pre-wrap;'+(who==='me'?'background:#1f6feb;color:#fff;margin-right:auto':'background:#161b22;border:1px solid #30363d;margin-left:auto');document.getElementById('rf-log').appendChild(d);document.getElementById('rf-log').scrollTop=1e9;}
+btn.onclick=function(){box.style.display=box.style.display==='flex'?'none':'flex';};
+function send(){var i=document.getElementById('rf-in');var t=(i.value||'').trim();if(!t)return;i.value='';add(t,'me');
+fetch(api+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:key,session:sid,text:t})}).then(function(r){return r.json()}).then(function(d){add(d.reply||'معلش، حصلت مشكلة. جرب تاني.','bot')}).catch(function(){add('معلش، مفيش اتصال. جرب تاني.','bot')});}
+document.getElementById('rf-send').onclick=send;
+document.getElementById('rf-in').addEventListener('keydown',function(e){if(e.key==='Enter')send();});
+})();"""
+
+def make_client(form):
+    name = (form.get("name", [""])[0] or "").strip()[:80]
+    owner_name = (form.get("owner_name", [""])[0] or "").strip()[:60]
+    facts = (form.get("facts", [""])[0] or "").strip()[:4000]
+    style = (form.get("style", [""])[0] or "").strip()[:200]
+    esc = (form.get("escalate_to", [""])[0] or "").strip()[:30]
+    if not name or not owner_name or len(facts) < 20:
+        return None, "لازم اسم النشاط واسمك ووصف لنشاطك."
+    code = secrets.token_hex(4)
+    client = {
+        "name": name,
+        "owner_name": owner_name,
+        "facts": facts,
+        "style": style,
+        "escalate_to": (re.sub(r"[^0-9]", "", esc) if re.match(r"^[1-9][0-9]{5,15}$", re.sub(r"[^0-9]", "", esc)) else ""),
+        "start_message": "أهلاً بيك 👋 أنا رفيق، مساعد " + owner_name + " في " + name + ". اسألني عن أي حاجة عن " + name + " وأنا أرد عليك.",
+        "created": int(time.time()),
+    }
+    return code, client
+
+def register(form):
+    if REGISTER_CODE and (form.get("code", [""])[0] or "").strip() != REGISTER_CODE:
+        return None, None, "كود التسجيل غلط."
+    code, client = make_client(form)
+    if not code:
+        return None, None, client
+    save_client(code, client)
+    for oid in sorted(OWNER_IDS):
+        try:
+            warn = "" if store_ready() else "\n⚠️ التخزين مش متظبط (Upstash)، النشاط ده ممكن يضيع لو السيرفر عمل restart."
+            call(f"{TG}/sendMessage", {"chat_id": oid, "text": "🆕 نشاط جديد سجل في رفيق: " + client["name"] + " — كود " + code + ((" — آيدي " + client["escalate_to"]) if client["escalate_to"] else " (من غير آيدي، التحويل هيروح لعبد الحميد)") + warn})
+        except Exception as e:
+            print("new client notify error", type(e).__name__, flush=True)
+    print("registered", code, client["name"], flush=True)
+    return code, client, None
+
 def setup_profile():
     for method, payload in [
         ("setMyDescription", {"description": BOT_DESC}),
@@ -237,15 +468,15 @@ def handle(msg):
         low = text.strip()
         if low.startswith("/clients"):
             lines = ["الأنشطة المسجلة:"]
-            for code, c in CLIENTS.items():
+            for code, c in all_clients().items():
                 mark = " (الافتراضي)" if code == DEFAULT_CODE else ""
                 lines.append("• " + code + " — " + c["name"] + mark)
-            lines.append("\nزود نشاط جديد بتعديل clients.json على GitHub وبعدها Deploy.")
+            lines.append("\nللتسجيل الذاتي: " + PUBLIC_URL + "/register")
             send(chat_id, "\n".join(lines))
             return
         if low.startswith("/link"):
             code = low[5:].strip() or DEFAULT_CODE
-            if code not in CLIENTS:
+            if not get_client(code):
                 send(chat_id, "الكود ده مش موجود. استخدم /clients.")
                 return
             send(chat_id, "https://t.me/" + BOT_USERNAME + "?start=" + code)
@@ -258,7 +489,7 @@ def handle(msg):
                 send(chat_id, "رجعت لوضعك يا معلم.")
                 return
             if bind(chat_id, code):
-                send(chat_id, "تمام، هرد عليك دلوقتي كأني شغال مع عملاء " + CLIENTS[code]["name"] + ". /client off ترجع لوضعك.")
+                send(chat_id, "تمام، هرد عليك دلوقتي كأني شغال مع عملاء " + get_client(code)["name"] + ". /client off ترجع لوضعك.")
             else:
                 send(chat_id, "الكود ده مش موجود. استخدم /clients.")
             return
@@ -302,14 +533,88 @@ def poll():
             print("poll error", type(e).__name__, flush=True)
             time.sleep(5)
 
+def api_chat(data):
+    key = (data.get("key") or "").strip()[:40]
+    session = (data.get("session") or "anon").strip()[:40]
+    text = (data.get("text") or "").strip()[:1500]
+    if not key or not text:
+        return {"reply": "اكتب سؤالك الأول."}
+    client = get_client(key)
+    if not client:
+        return {"reply": "الكود ده مش متعرف عندنا."}
+    if not allow(key, session):
+        return {"reply": "معلش، بعتّ رسايل كتير دلوقتي. جرب تاني بعد شوية."}
+    reply = ask_gemini(("widget", key, session), customer_system(client), text)
+    if reply is None:
+        return {"reply": "معلش، حصلت مشكلة عندي دلوقتي. جرب تاني بعد شوية."}
+    handoff = "[[ESC]]" in reply
+    reply = reply.replace("[[ESC]]", "").strip()
+    print("widget", key, "esc" if handoff else "noesc", reply[:120].replace("\n", " "), flush=True)
+    if handoff:
+        targets = [client.get("escalate_to")] if client.get("escalate_to") else sorted(OWNER_IDS)
+        notify(targets, key, client, {"first_name": "زائر من الموقع", "id": session}, text, reply)
+    return {"reply": reply}
+
 class H(BaseHTTPRequestHandler):
+    def _send(self, code, body, ctype="text/html; charset=utf-8"):
+        data = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_OPTIONS(self):
+        self._send(204, b"")
+
     def do_GET(self):
-        self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
-    def log_message(self, *a): pass
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/register":
+            self._send(200, register_page())
+            return
+        if path == "/widget.js":
+            self._send(200, WIDGET_JS, "application/javascript; charset=utf-8")
+            return
+        self._send(200, "ok", "text/plain; charset=utf-8")
+
+    def do_POST(self):
+        path = urllib.parse.urlparse(self.path).path
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        if path == "/register":
+            form = urllib.parse.parse_qs(raw.decode("utf-8", "replace"))
+            code, client, err = register(form)
+            if err:
+                self._send(400, "<html dir=rtl><body style='font-family:sans-serif;background:#0d1117;color:#e6edf3;padding:24px'>"
+                                + html.escape(err) + "<br><br><a style='color:#58a6ff' href='/register'>ارجع للفورم</a></body></html>")
+                return
+            link = "https://t.me/" + BOT_USERNAME + "?start=" + code
+            snippet = '<script src="' + PUBLIC_URL + '/widget.js" data-key="' + code + '" data-api="' + PUBLIC_URL + '"></script>'
+            page = (RESULT_PAGE.replace("__NAME__", html.escape(client["name"]))
+                    .replace("__CODE__", code)
+                    .replace("__LINK__", html.escape(link))
+                    .replace("__SNIPPET__", html.escape(snippet)))
+            self._send(200, page)
+            return
+        if path == "/api/chat":
+            try:
+                data = json.loads(raw.decode("utf-8", "replace") or "{}")
+            except Exception:
+                data = {}
+            self._send(200, json.dumps(api_chat(data), ensure_ascii=False), "application/json; charset=utf-8")
+            return
+        self._send(404, "not found", "text/plain; charset=utf-8")
+
+    def log_message(self, *a):
+        pass
 
 if __name__ == "__main__":
-    print("rafeeq start owners=", len(OWNER_IDS), "clients=", len(CLIENTS), "default=", DEFAULT_CODE, flush=True)
+    print("rafeeq start owners=", len(OWNER_IDS), "clients=", len(CLIENTS), "default=", DEFAULT_CODE, "store=" + ("on" if store_ready() else "off"), flush=True)
     load_bindings()
+    load_local_clients()
+    refresh_dynamic()
     threading.Thread(target=setup_profile, daemon=True).start()
     threading.Thread(target=poll, daemon=True).start()
-    HTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), H).serve_forever()
+    ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), H).serve_forever()
