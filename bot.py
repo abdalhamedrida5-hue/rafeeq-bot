@@ -892,10 +892,29 @@ DEV_MODELS = [m for m in [os.environ.get("GEMINI_DEV_MODEL"), "gemini-4-carbon",
                           "gemini-3.8-flash", "gemini-3.5-flash-lite"] if m]
 DEV_MEM = {"pending": None}
 
+DEV_GH_CACHE = {"token": None, "at": 0.0}
+
+def dev_token():
+    """GitHub token for dev mode: env first, then the store key."""
+    token = (os.environ.get("GITHUB_TOKEN") or "").strip()
+    if token:
+        return token
+    if DEV_GH_CACHE["token"] is not None and time.time() - DEV_GH_CACHE["at"] < 60:
+        return DEV_GH_CACHE["token"]
+    token = ""
+    if store_ready():
+        try:
+            token = (store_get("rafeeq:dev:ghtoken") or "").strip()
+        except Exception:
+            token = ""
+    DEV_GH_CACHE["token"] = token
+    DEV_GH_CACHE["at"] = time.time()
+    return token
+
 def dev_gh():
     if not devmode:
         return None
-    token = (os.environ.get("GITHUB_TOKEN") or "").strip()
+    token = dev_token()
     if not token:
         return None
     repo = os.environ.get("GITHUB_REPO") or "abdalhamedrida5-hue/rafeeq-bot"
