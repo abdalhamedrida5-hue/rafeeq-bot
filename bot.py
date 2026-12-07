@@ -19,9 +19,9 @@ def load_clients():
 CONF = load_clients()
 CLIENTS = CONF["clients"]
 DEFAULT_CODE = CONF.get("default") or next(iter(CLIENTS))
-STORE_URL = (os.environ.get("UPSTASH_RAFEEQ_REST_URL") or os.environ.get("UPSTASH_REDIS_REST_URL") or "").rstrip("/")
-STORE_TOKEN = os.environ.get("UPSTASH_RAFEEQ_REST_TOKEN") or os.environ.get("UPSTASH_REDIS_REST_TOKEN") or ""
-STORE_SOURCE = "rafeeq" if os.environ.get("UPSTASH_RAFEEQ_REST_URL") else ("shared" if os.environ.get("UPSTASH_REDIS_REST_URL") else "none")
+STORE_URL = (os.environ.get("UPSTASH_RAFEEQ_REST_URL") or "").rstrip("/")
+STORE_TOKEN = os.environ.get("UPSTASH_RAFEEQ_REST_TOKEN") or ""
+STORE_SOURCE = "rafeeq" if (STORE_URL and STORE_TOKEN) else "none"
 DYNAMIC = {}
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "https://rafeeq-bot.onrender.com")
 
