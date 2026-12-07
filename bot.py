@@ -488,6 +488,23 @@ def owner_help_short():
     return ("أوامر الإدارة:\n/pending — الطلبات المستنية\n/approve الكود أو الرقم\n/reject الكود أو الرقم\n"
             "/clients — الأنشطة\n/link الكود — لينك النشاط\n/client الكود — تجربة وضع النشاط\n/client off — رجوع\n/reset — مسح المحادثة")
 
+def bare_owner_command(low):
+    parts = low.split(None, 1)
+    if not parts:
+        return None
+    head = parts[0].strip("؟?!.،:;").lower()
+    rest = parts[1].strip() if len(parts) > 1 else ""
+    table = {
+        "pending": "/pending", "المستني": "/pending", "المستنية": "/pending", "الطلبات": "/pending", "طلبات": "/pending",
+        "approve": "/approve", "وافق": "/approve", "موافق": "/approve", "تفعيل": "/approve", "فعل": "/approve", "فعّل": "/approve",
+        "reject": "/reject", "ارفض": "/reject", "رفض": "/reject", "امسح": "/reject",
+        "clients": "/clients", "الانشطة": "/clients", "الأنشطة": "/clients", "النشاطات": "/clients",
+    }
+    cmd = table.get(head)
+    if not cmd:
+        return None
+    return cmd + ((" " + rest) if rest else "")
+
 def handle(msg):
     chat_id = msg["chat"]["id"]
     user = msg.get("from", {})
@@ -530,6 +547,10 @@ def handle(msg):
 
     if owner:
         low = text.strip()
+        if not low.startswith("/"):
+            bare = bare_owner_command(low)
+            if bare:
+                low = bare
         if low.startswith("/clients"):
             lines = ["الأنشطة المسجلة:"]
             for code, c in all_clients().items():
