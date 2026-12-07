@@ -1,4 +1,4 @@
-import os, json, time, threading, urllib.request, urllib.error, urllib.parse, secrets, html, re
+import os, json, time, threading, urllib.request, urllib.error, urllib.parse, secrets, html, re, base64, hashlib, shutil, subprocess, wave, io
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
@@ -24,6 +24,13 @@ STORE_TOKEN = os.environ.get("UPSTASH_RAFEEQ_REST_TOKEN") or ""
 STORE_SOURCE = "rafeeq" if (STORE_URL and STORE_TOKEN) else "none"
 DYNAMIC = {}
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "https://rafeeq-bot.onrender.com")
+VOICE_MAX_SECONDS = int(os.environ.get("VOICE_MAX_SECONDS") or "60")
+VOICE_TTS_MODEL = os.environ.get("VOICE_TTS_MODEL") or "gemini-3.8-flash-lite-tts"
+VOICE_STT_MODEL = os.environ.get("VOICE_STT_MODEL") or "gemini-3.5-transcribe"
+VOICES = {"female": ["Kore", "Aoede"], "male": ["Charon", "Orus"]}
+VOICE_FAIL_MSG = "معلش، الصوت مش واضح عندي. ابعت تاني أو اكتب رسالتك."
+VOICE_ERR_MSG = "معلش، مش قادر أسمع الرسالة دلوقتي. جرب تاني بعد شوية أو اكتب رسالتك."
+VOICE_LONG_MSG = "الصوت طويل شويّة (أقصى " + str(VOICE_MAX_SECONDS) + " ثانية). ابعت حاجة أقصر أو اكتب رسالتك."
 
 SYSTEM_OWNER = """انت "رفيق"، صاحب ومستشار بتتكلم مع الناس بالعامية المصرية.
 - ردودك قصيرة ومباشرة، من سطرين لتلاتة غالباً، من غير مقدمات ولا تكرار.
@@ -315,6 +322,179 @@ def notify(targets, code, client, user, text, reply):
             print("notify error", oid, type(e).__name__, flush=True)
 
 
+def get_setting(name, default):
+    v = store_get("rafeeq:setting:" + name)
+    return v if v else default
+
+def set_setting(name, value):
+    return store_set("rafeeq:setting:" + name, value)
+
+def voice_on():
+    return (get_setting("voice", "on") or "on").strip().lower() != "off"
+
+def pick_voice(code, session):
+    c = get_client(code) or {}
+    pref = (c.get("voice") or "").strip().lower()
+    seed = code + "|" + str(session)
+    h = hashlib.md5(seed.encode("utf-8")).hexdigest()
+    if pref in ("male", "female"):
+        gender = pref
+    else:
+        gender = "male" if int(h[:8], 16) % 2 else "female"
+    pool = VOICES[gender]
+    return pool[int(h[8:16], 16) % len(pool)]
+
+def tg_download(file_id):
+    info = call(f"{TG}/getFile", {"file_id": file_id})
+    path = info["result"]["file_path"]
+    with urllib.request.urlopen("https://api.telegram.org/file/bot" + TOKEN + "/" + path, timeout=90) as r:
+        return r.read()
+
+def stt(audio, mime="audio/ogg"):
+    body = {"contents": [{"role": "user", "parts": [
+        {"inlineData": {"mimeType": mime, "data": base64.b64encode(audio).decode()}},
+        {"text": "اكتب النص اللي في التسجيل الصوتي بالحرف من غير تعليق. لو مفيش كلام مفهوم اكتب: غير واضح"}]}],
+        "generationConfig": {"temperature": 0, "maxOutputTokens": 300}}
+    for model in [VOICE_STT_MODEL, "gemini-3.8-flash", "gemini-flash-latest"]:
+        for attempt in range(2):
+            try:
+                data = call("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + GEMINI_KEY, body, timeout=90)
+                txt = (data["candidates"][0]["content"]["parts"][0].get("text") or "").strip()
+                if txt:
+                    print("stt", model, "ok", len(txt), "chars", flush=True)
+                    return txt
+                break
+            except urllib.error.HTTPError as e:
+                print("stt", model, "HTTP", e.code, flush=True)
+                if e.code in (429, 500, 503) and attempt == 0:
+                    time.sleep(1.5)
+                    continue
+                break
+            except Exception as e:
+                print("stt", model, type(e).__name__, flush=True)
+                break
+    return None
+
+def tts_pcm(text, voice):
+    body = {"contents": [{"parts": [{"text": text}]}],
+            "generationConfig": {"responseModalities": ["AUDIO"],
+                                 "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}}}
+    url = "https://generativelanguage.googleapis.com/v1beta/models/" + VOICE_TTS_MODEL + ":generateContent?key=" + GEMINI_KEY
+    last = None
+    for attempt in range(3):
+        try:
+            data = call(url, body, timeout=120)
+            part = data["candidates"][0]["content"]["parts"][0]
+            return base64.b64decode(part["inlineData"]["data"])
+        except urllib.error.HTTPError as e:
+            last = e
+            print("tts HTTP", e.code, "attempt", attempt + 1, flush=True)
+            if e.code in (429, 500, 503) and attempt < 2:
+                time.sleep(2 + attempt * 2)
+                continue
+            raise
+        except Exception as e:
+            last = e
+            print("tts error", type(e).__name__, flush=True)
+            if attempt < 2:
+                time.sleep(1.5)
+                continue
+            raise
+    if last:
+        raise last
+    raise RuntimeError("tts failed")
+
+def pcm_wav(pcm):
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(24000)
+        w.writeframes(pcm)
+    return buf.getvalue()
+
+def wav_pcm(wav_bytes):
+    with wave.open(io.BytesIO(wav_bytes), "rb") as w:
+        return w.readframes(w.getnframes())
+
+def wav_to_ogg(wav_bytes):
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        return None
+    tag = secrets.token_hex(4)
+    tmp_in = "/tmp/tts_" + tag + ".wav"
+    tmp_out = "/tmp/tts_" + tag + ".ogg"
+    try:
+        with open(tmp_in, "wb") as f:
+            f.write(wav_bytes)
+        subprocess.run([ff, "-y", "-loglevel", "error", "-i", tmp_in, "-c:a", "libopus", "-b:a", "32k",
+                        "-ar", "48000", "-ac", "1", tmp_out], check=True, timeout=60)
+        with open(tmp_out, "rb") as f:
+            return f.read()
+    finally:
+        for p in (tmp_in, tmp_out):
+            try:
+                os.remove(p)
+            except Exception:
+                pass
+
+def wav_to_mp3(wav_bytes):
+    try:
+        import lameenc
+    except Exception:
+        return None
+    enc = lameenc.Encoder()
+    enc.set_bit_rate(64)
+    enc.set_in_sample_rate(24000)
+    enc.set_channels(1)
+    enc.set_quality(5)
+    return bytes(enc.encode(wav_pcm(wav_bytes)) + enc.flush())
+
+def tts_voice_note(text, code, session):
+    voice = pick_voice(code, session)
+    wav = pcm_wav(tts_pcm(text, voice))
+    ogg = wav_to_ogg(wav)
+    if ogg:
+        return ("ogg", ogg, "audio/ogg"), voice
+    mp3 = wav_to_mp3(wav)
+    if mp3:
+        return ("mp3", mp3, "audio/mpeg"), voice
+    return None, voice
+
+def tg_upload(chat_id, method, field, filename, mime, data):
+    boundary = "----rafeeq" + secrets.token_hex(8)
+    head = ("--" + boundary + "\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n" + str(chat_id) + "\r\n").encode()
+    filehead = ("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + field + "\"; filename=\"" + filename + "\"\r\nContent-Type: " + mime + "\r\n\r\n").encode()
+    tail = ("\r\n--" + boundary + "--\r\n").encode()
+    body = head + filehead + data + tail
+    req = urllib.request.Request(f"{TG}/{method}", body, {"Content-Type": "multipart/form-data; boundary=" + boundary})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        return json.loads(r.read())
+
+def tts_text_clean(text):
+    t = re.sub(r"https?://\S+", " ", text or "")
+    t = re.sub(r"\[\[ESC\]\]", " ", t)
+    t = re.sub(r"[*_#`>]+", " ", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    return t[:900]
+
+def send_reply(chat_id, text, code, session, want_voice):
+    if want_voice:
+        spoken = tts_text_clean(text)
+        if spoken:
+            try:
+                made, voice = tts_voice_note(spoken, code, session)
+                if made:
+                    kind, data, mime = made
+                    tg_upload(chat_id, "sendVoice" if kind == "ogg" else "sendAudio",
+                              "voice" if kind == "ogg" else "audio", "reply." + kind, mime, data)
+                    print("voice out", code, voice, kind, len(data), flush=True)
+                    return
+                print("voice out none", code, flush=True)
+            except Exception as e:
+                print("voice out error", type(e).__name__, flush=True)
+    send(chat_id, text)
+
 RATE = {}
 RATE_LOCK = threading.Lock()
 
@@ -451,7 +631,8 @@ def setup_profile():
 def owner_help():
     return ("أوامر الإدارة:\n/clients — قايمة الأنشطة\n/pending — الطلبات المستنية موافقتك\n"
             "/approve الكود — تفعيل نشاط\n/reject الكود — رفض ومسح نشاط\n"
-            "/link الكود — لينك النشاط\n/client الكود — تجرب انت وضع النشاط ده\n/client off — رجع لوضعك\n/reset — امسح المحادثة")
+            "/link الكود — لينك النشاط\n/client الكود — تجرب انت وضع النشاط ده\n/client off — رجع لوضعك\n/reset — امسح المحادثة\n"
+            "/voice — الرد الصوتي (on/off) وصوت كل نشاط")
 
 def pending_clients():
     rows = [(code, c) for code, c in all_clients().items() if not is_approved(c)]
@@ -486,7 +667,8 @@ def pick_pending(arg):
 
 def owner_help_short():
     return ("أوامر الإدارة:\n/pending — الطلبات المستنية\n/approve الكود أو الرقم\n/reject الكود أو الرقم\n"
-            "/clients — الأنشطة\n/link الكود — لينك النشاط\n/client الكود — تجربة وضع النشاط\n/client off — رجوع\n/reset — مسح المحادثة")
+            "/clients — الأنشطة\n/link الكود — لينك النشاط\n/client الكود — تجربة وضع النشاط\n/client off — رجوع\n/reset — مسح المحادثة\n"
+            "/voice — الرد الصوتي")
 
 def bare_owner_command(low):
     parts = low.split(None, 1)
@@ -515,8 +697,32 @@ def handle(msg):
         return
     text = msg.get("text")
     print("in", uid, "owner" if owner else "guest", (text or "")[:90].replace("\n", " "), flush=True)
+    from_voice = False
+    vmsg = msg.get("voice") or msg.get("audio") or msg.get("video_note") or {}
+    if not text and vmsg:
+        dur = int(vmsg.get("duration") or 0)
+        print("voice in", uid, "owner" if owner else "guest", "dur", dur, flush=True)
+        if dur > VOICE_MAX_SECONDS:
+            send(chat_id, VOICE_LONG_MSG)
+            return
+        try:
+            audio = tg_download(vmsg["file_id"])
+        except Exception as e:
+            print("voice download error", type(e).__name__, flush=True)
+            send(chat_id, VOICE_FAIL_MSG)
+            return
+        heard = stt(audio, vmsg.get("mime_type") or "audio/ogg")
+        print("voice stt", (heard or "")[:100].replace("\n", " "), flush=True)
+        if heard is None:
+            send(chat_id, VOICE_ERR_MSG)
+            return
+        if len(heard.strip()) < 2 or "غير واضح" in heard:
+            send(chat_id, VOICE_FAIL_MSG)
+            return
+        text = heard
+        from_voice = True
     if not text:
-        send(chat_id, "ابعتلي نص بس يا صاحبي، لسه مش بفهم غيره.")
+        send(chat_id, "ابعتلي نص أو فويس يا صاحبي.")
         return
 
     if text.startswith("/start"):
@@ -560,6 +766,41 @@ def handle(msg):
                 lines.append("• " + code + " — " + c["name"] + mark)
             lines.append("\nللتسجيل الذاتي: " + PUBLIC_URL + "/register")
             send(chat_id, "\n".join(lines))
+            return
+        if low.startswith("/voice"):
+            args = low[6:].strip().split()
+            if not args:
+                state = "شغال" if voice_on() else "مقفول"
+                send(chat_id, "الرد الصوتي: " + state + "\nأقصى مدة فويس: " + str(VOICE_MAX_SECONDS) + " ثانية\n"
+                     + "\n/voice on — تشغيل الرد الصوتي\n/voice off — إيقافه\n/voice الكود male|female|auto — صوت نشاط معين")
+                return
+            a0 = args[0].lower()
+            if a0 in ("on", "تشغيل", "شغل"):
+                set_setting("voice", "on")
+                send(chat_id, "تمام، الرد الصوتي شغال. أي فويس هيترد عليه بصوت.")
+                return
+            if a0 in ("off", "ايقاف", "إيقاف", "اقفل"):
+                set_setting("voice", "off")
+                send(chat_id, "تمام، الرد الصوتي مقفول. الفويس هيتحوّل نص والرد هيبقى نص.")
+                return
+            c = get_client(args[0])
+            if not c:
+                send(chat_id, "الكود " + args[0] + " مش موجود عندي. /clients بيوريك المتاح.")
+                return
+            pref = (args[1].lower() if len(args) > 1 else "")
+            if pref in ("male", "راجل"):
+                c["voice"] = "male"
+            elif pref in ("female", "ست"):
+                c["voice"] = "female"
+            elif pref in ("auto", "تلقائي", ""):
+                c["voice"] = ""
+            else:
+                send(chat_id, "اكتب الصوت: male (راجل) أو female (ست) أو auto.")
+                return
+            DYNAMIC[args[0]] = c
+            if args[0] not in CLIENTS:
+                save_client(args[0], c)
+            send(chat_id, "تمام، صوت " + c["name"] + " بقى: " + (c["voice"] or "auto"))
             return
         if low.startswith("/pending"):
             send(chat_id, pending_list_text())
@@ -632,7 +873,7 @@ def handle(msg):
             send(chat_id, "معلش، حصلت مشكلة عندي دلوقتي. جرب تاني بعد شوية.")
             return
         print("out", uid, "owner", reply[:160].replace("\n", " "), flush=True)
-        send(chat_id, reply)
+        send_reply(chat_id, reply, "owner", str(chat_id), from_voice and voice_on())
         return
 
     code, client = client_for(chat_id)
@@ -649,7 +890,7 @@ def handle(msg):
     if not reply:
         reply = "معلش، مش متأكد من الإجابة. هبلغ " + client["owner_name"] + " يرد عليك."
     print("out", uid, code, "esc" if handoff else "noesc", reply[:160].replace("\n", " "), flush=True)
-    send(chat_id, reply)
+    send_reply(chat_id, reply, code, str(chat_id), from_voice and voice_on())
     if handoff:
         targets = [client.get("escalate_to")] if client.get("escalate_to") else []
         if not targets:
@@ -768,6 +1009,8 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     print("rafeeq start owners=", len(OWNER_IDS), "clients=", len(CLIENTS), "default=", DEFAULT_CODE, "store=" + ("on:" + STORE_SOURCE if store_ready() else "off"), flush=True)
+    print("voice tts=" + VOICE_TTS_MODEL, "stt=" + VOICE_STT_MODEL, "max=" + str(VOICE_MAX_SECONDS) + "s",
+          "ffmpeg=" + (shutil.which("ffmpeg") or "none"), "voice_switch=" + ("on" if voice_on() else "off"), flush=True)
     load_bindings()
     load_local_clients()
     refresh_dynamic()
