@@ -265,6 +265,30 @@ def describe(result):
     return "\n".join(lines)
 
 
+YES_WORDS = ("yes", "y", "ok", "okay", "انشر", "نشر", "ايوه", "أيوه", "أيوة", "ايوة",
+             "تمام", "موافق", "يلا", "ماشي")
+NO_WORDS = ("no", "n", "cancel", "الغاء", "إلغاء", "الغي", "ألغي", "ألغيه", "الغيه",
+            "لا", "بلاش", "خلاص")
+
+
+def parse_deploy(text):
+    """Read the owner's answer to a staged change: "yes", "no", or None when unclear."""
+    low = (text or "").strip().lower()
+    for prefix in ("/deploy", "deploy", "ديبلوي", "نشر", "/نشر"):
+        if low.startswith(prefix):
+            low = low[len(prefix):].strip(" :—-")
+            break
+    words = low.replace("،", " ").replace("!", " ").split()
+    if not words:
+        return None
+    head = words[0].strip("؟?!.،:;")
+    if head in YES_WORDS:
+        return "yes"
+    if head in NO_WORDS:
+        return "no"
+    return None
+
+
 class GitHub(object):
     """Minimal GitHub REST client: refs, tags and file contents only."""
 
