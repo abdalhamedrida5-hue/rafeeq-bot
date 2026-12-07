@@ -24,7 +24,6 @@ STORE_TOKEN = os.environ.get("UPSTASH_RAFEEQ_REST_TOKEN") or os.environ.get("UPS
 STORE_SOURCE = "rafeeq" if os.environ.get("UPSTASH_RAFEEQ_REST_URL") else ("shared" if os.environ.get("UPSTASH_REDIS_REST_URL") else "none")
 DYNAMIC = {}
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "https://rafeeq-bot.onrender.com")
-REGISTER_CODE = os.environ.get("REGISTER_CODE") or ""
 
 SYSTEM_OWNER = """انت "رفيق"، صاحب ومستشار بتتكلم مع الناس بالعامية المصرية.
 - ردودك قصيرة ومباشرة، من سطرين لتلاتة غالباً، من غير مقدمات ولا تكرار.
@@ -116,6 +115,35 @@ def store_members(key):
     except Exception as e:
         print("store smembers error", type(e).__name__, flush=True)
         return []
+
+def store_srem(key, member):
+    if not store_ready():
+        return False
+    try:
+        req = urllib.request.Request(STORE_URL + "/srem/" + urllib.parse.quote(key) + "/" + urllib.parse.quote(member),
+                                     headers={"Authorization": "Bearer " + STORE_TOKEN})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return True
+    except Exception as e:
+        print("store srem error", type(e).__name__, flush=True)
+        return False
+
+def store_del(key):
+    if not store_ready():
+        return False
+    try:
+        req = urllib.request.Request(STORE_URL + "/del/" + urllib.parse.quote(key),
+                                     headers={"Authorization": "Bearer " + STORE_TOKEN})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return True
+    except Exception as e:
+        print("store del error", type(e).__name__, flush=True)
+        return False
+
+def is_approved(c):
+    return (c.get("status") or "approved") == "approved"
+
+PENDING_MSG = "النشاط ده لسه تحت المراجعة، ورفيق هيبدأ يرد على عملاء النشاط أول ما يتفعّل. شكرًا لصبرك 🙏"
 
 def get_client(code):
     if code in CLIENTS:
@@ -319,7 +347,7 @@ button{margin-top:18px;background:#238636;color:#fff;border:0;border-radius:8px;
 .hint{color:#8b949e;font-size:13px;margin-top:4px}
 </style></head><body><div class="wrap">
 <h1>سجّل نشاطك في رفيق</h1>
-<p class="sub">اكتب بيانات نشاطك، ورفيق هيرد على عملائك بالنيابة عنك، وتاخد كود تحطه في موقعك.</p>
+<p class="sub">اكتب بيانات نشاطك، ورفيق هيرد على عملائك بالنيابة عنك، وتاخد كود تحطه في موقعك. بنراجع كل طلب قبل التفعيل.</p>
 <form method="POST" action="/register">
 <label>اسم النشاط</label><input name="name" required maxlength="80" placeholder="مثال: مطعم النوبارية">
 <label>اسمك</label><input name="owner_name" required maxlength="60" placeholder="مثال: عبد الحميد">
@@ -329,26 +357,23 @@ button{margin-top:18px;background:#238636;color:#fff;border:0;border-radius:8px;
 <label>أسلوب الردود (اختياري)</label><input name="style" maxlength="200" placeholder="مثال: ردود قصيرة ومصرية، أو رسمية شوية">
 <label>آيدي تليجرام بتاعك (اختياري)</label><input name="escalate_to" maxlength="30" placeholder="لو سيبتها فاضية، الأسئلة الصعبة هتوصلك عن طريق رفيق">
 <div class="hint">تعرف الآيدي من بوت @userinfobot على تليجرام.</div>
-__CODE__
 <button type="submit">سجّل</button>
 </form></div></body></html>"""
 
 def register_page():
-    code_field = ""
-    if REGISTER_CODE:
-        code_field = '<label>كود التسجيل</label><input name="code" required maxlength="40"><div class="hint">خده من صاحب رفيق.</div>'
-    return REGISTER_PAGE.replace("__CODE__", code_field)
+    return REGISTER_PAGE
 
 RESULT_PAGE = """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>تم التسجيل</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>طلبك اتسجل</title>
 <style>body{font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;background:#0d1117;color:#e6edf3;margin:0;padding:24px;line-height:1.8}
 .wrap{max-width:680px;margin:0 auto}h1{font-size:22px}code{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px;display:block;white-space:pre-wrap;word-break:break-all;direction:ltr;text-align:left;font-size:13px}
-a{color:#58a6ff}</style></head><body><div class="wrap">
-<h1>تم تسجيل __NAME__ ✅</h1>
+a{color:#58a6ff}.note{color:#8b949e;font-size:14px}</style></head><body><div class="wrap">
+<h1>طلبك اتسجل ✅</h1>
+<p>استلمنا بيانات <b>__NAME__</b>، وهنراجع الطلب قبل ما نفعّل النشاط.</p>
+<p class="note">لحد ما نفعّله، رفيق مش هيرد على عملاء النشاط ده. بنراجع كل الطلبات بنفسنا عشان نتأكد إن الردود صح.</p>
 <p>كودك: <b>__CODE__</b> — احتفظ بيه.</p>
-<p>١. لينك البوت على تليجرام (تقدر تبعته لعملائك):</p><code>__LINK__</code>
-<p>٢. كود الودجت لموقعك (حطه قبل نهاية body):</p><code>__SNIPPET__</code>
-<p>أول ما حد يكتب، رفيق بيرد من بيانات نشاطك بس. الأسئلة اللي مش عارفها هتوصلك على تليجرام.</p>
+<p>١. لينك البوت على تليجرام (هيشتغل بعد التفعيل):</p><code>__LINK__</code>
+<p>٢. كود الودجت لموقعك (حطه قبل نهاية body، ويشتغل بعد التفعيل):</p><code>__SNIPPET__</code>
 </div></body></html>"""
 
 WIDGET_JS = """(function(){
@@ -388,12 +413,11 @@ def make_client(form):
         "escalate_to": (re.sub(r"[^0-9]", "", esc) if re.match(r"^[1-9][0-9]{5,15}$", re.sub(r"[^0-9]", "", esc)) else ""),
         "start_message": "أهلاً بيك 👋 أنا رفيق، مساعد " + owner_name + " في " + name + ". اسألني عن أي حاجة عن " + name + " وأنا أرد عليك.",
         "created": int(time.time()),
+        "status": "pending",
     }
     return code, client
 
 def register(form):
-    if REGISTER_CODE and (form.get("code", [""])[0] or "").strip() != REGISTER_CODE:
-        return None, None, "كود التسجيل غلط. راجع الكود اللي خدته من صاحب رفيق وجرب تاني."
     code, client = make_client(form)
     if not code:
         return None, None, client
@@ -401,7 +425,7 @@ def register(form):
     for oid in sorted(OWNER_IDS):
         try:
             warn = "" if store_ready() else "\n⚠️ التخزين مش متظبط (Upstash)، النشاط ده ممكن يضيع لو السيرفر عمل restart."
-            call(f"{TG}/sendMessage", {"chat_id": oid, "text": "🆕 نشاط جديد سجل في رفيق: " + client["name"] + " — كود " + code + ((" — آيدي " + client["escalate_to"]) if client["escalate_to"] else " (من غير آيدي، التحويل هيروح لعبد الحميد)") + warn})
+            call(f"{TG}/sendMessage", {"chat_id": oid, "text": "🆕 نشاط جديد سجل في رفيق: " + client["name"] + " — كود " + code + ((" — آيدي " + client["escalate_to"]) if client["escalate_to"] else " (من غير آيدي، التحويل هيروح لعبد الحميد)") + "\nمستني موافقتك: /approve " + code + " أو /reject " + code + warn})
         except Exception as e:
             print("new client notify error", type(e).__name__, flush=True)
     print("registered", code, client["name"], flush=True)
@@ -425,8 +449,9 @@ def setup_profile():
         print("desc check error", type(e).__name__, flush=True)
 
 def owner_help():
-    return ("أوامر الإدارة:\n/clients — قايمة الأنشطة\n/link الكود — لينك النشاط\n"
-            "/client الكود — تجرب انت وضع النشاط ده\n/client off — رجع لوضعك\n/reset — امسح المحادثة")
+    return ("أوامر الإدارة:\n/clients — قايمة الأنشطة\n/pending — الطلبات المستنية موافقتك\n"
+            "/approve الكود — تفعيل نشاط\n/reject الكود — رفض ومسح نشاط\n"
+            "/link الكود — لينك النشاط\n/client الكود — تجرب انت وضع النشاط ده\n/client off — رجع لوضعك\n/reset — امسح المحادثة")
 
 def handle(msg):
     chat_id = msg["chat"]["id"]
@@ -453,6 +478,9 @@ def handle(msg):
             send(chat_id, "اللينك ده مش متعرف عندي. جرب تفتح اللينك اللي وصلك من صاحب النشاط تاني.")
             return
         code, client = client_for(chat_id)
+        if not is_approved(client):
+            send(chat_id, PENDING_MSG)
+            return
         send(chat_id, client.get("start_message") or ("أهلاً بيك 👋 أنا رفيق، مساعد " + client["owner_name"] + ". اكتب سؤالك وأنا أرد عليك."))
         print("bound", uid, code, flush=True)
         return
@@ -471,9 +499,60 @@ def handle(msg):
             lines = ["الأنشطة المسجلة:"]
             for code, c in all_clients().items():
                 mark = " (الافتراضي)" if code == DEFAULT_CODE else ""
+                if not is_approved(c):
+                    mark += " — مستني موافقتك"
                 lines.append("• " + code + " — " + c["name"] + mark)
             lines.append("\nللتسجيل الذاتي: " + PUBLIC_URL + "/register")
             send(chat_id, "\n".join(lines))
+            return
+        if low.startswith("/pending"):
+            rows = [(code, c) for code, c in all_clients().items() if not is_approved(c)]
+            if not rows:
+                send(chat_id, "مفيش طلبات مستنية موافقتك دلوقتي.")
+                return
+            lines = ["طلبات مستنية موافقتك (" + str(len(rows)) + "):"]
+            for code, c in rows:
+                when = time.strftime("%d/%m %H:%M", time.localtime(c.get("created") or 0)) if c.get("created") else ""
+                lines.append("• " + code + " — " + c["name"] + " (" + c["owner_name"] + ")" + (" — " + when if when else ""))
+            lines.append("\n/approve الكود للتفعيل، /reject الكود للرفض.")
+            send(chat_id, "\n".join(lines))
+            return
+        if low.startswith("/approve"):
+            code = low[8:].strip()
+            if not code:
+                send(chat_id, "ابعت الكود مع الأمر: /approve الكود")
+                return
+            if code in CLIENTS:
+                send(chat_id, "ده نشاط أساسي في clients.json، شغال بالفعل.")
+                return
+            c = get_client(code)
+            if not c:
+                send(chat_id, "الكود ده مش موجود. استخدم /pending.")
+                return
+            c["status"] = "approved"
+            DYNAMIC[code] = c
+            save_client(code, c)
+            send(chat_id, "تم تفعيل " + c["name"] + " ✅\nاللينك: https://t.me/" + BOT_USERNAME + "?start=" + code)
+            print("approved", code, flush=True)
+            return
+        if low.startswith("/reject"):
+            code = low[7:].strip()
+            if not code:
+                send(chat_id, "ابعت الكود مع الأمر: /reject الكود")
+                return
+            if code in CLIENTS:
+                send(chat_id, "ده نشاط أساسي في clients.json، مش بيتمسح من هنا.")
+                return
+            c = get_client(code)
+            if not c:
+                send(chat_id, "الكود ده مش موجود. استخدم /pending.")
+                return
+            DYNAMIC.pop(code, None)
+            if store_ready():
+                store_srem("rafeeq:clients", code)
+                store_del("rafeeq:client:" + code)
+            send(chat_id, "اترفض واتمسح: " + c["name"] + " (" + code + ")")
+            print("rejected", code, flush=True)
             return
         if low.startswith("/link"):
             code = low[5:].strip() or DEFAULT_CODE
@@ -505,6 +584,10 @@ def handle(msg):
         return
 
     code, client = client_for(chat_id)
+    if not is_approved(client):
+        send(chat_id, PENDING_MSG)
+        print("pending client", code, "skipped", flush=True)
+        return
     reply = ask_gemini((code, str(chat_id)), customer_system(client), text)
     if reply is None:
         send(chat_id, "معلش، حصلت مشكلة عندي دلوقتي. جرب تاني بعد شوية.")
@@ -554,6 +637,8 @@ def api_chat(data):
     client = get_client(key)
     if not client:
         return {"reply": "الكود ده مش متعرف عندنا."}
+    if not is_approved(client):
+        return {"reply": PENDING_MSG}
     if not allow(key, session):
         return {"reply": "معلش، بعتّ رسايل كتير دلوقتي. جرب تاني بعد شوية."}
     reply = ask_gemini(("widget", key, session), customer_system(client), text)
