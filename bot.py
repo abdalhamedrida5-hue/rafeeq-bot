@@ -704,6 +704,7 @@ def owner_help():
             "/approve الكود — تفعيل نشاط\n/reject الكود — رفض ومسح نشاط\n"
             "/link الكود — لينك النشاط\n/client الكود — تجرب انت وضع النشاط ده\n/client off — رجع لوضعك\n/reset — امسح المحادثة\n"
             "/voice — الرد الصوتي (on/off) وصوت كل نشاط\n"
+            "/dev الطلب — وضع التطوير (تعديل مجرب، وبعدين deploy yes أو deploy no)\n"
             "الملفات: اطلب \"اعملي ميزانية إكسل\" أو \"عرض سعر PDF\" وأنا أجهزه وأبعته ملف.")
 
 def pending_clients():
@@ -753,6 +754,7 @@ def bare_owner_command(low):
         "approve": "/approve", "وافق": "/approve", "موافق": "/approve", "تفعيل": "/approve", "فعل": "/approve", "فعّل": "/approve",
         "reject": "/reject", "ارفض": "/reject", "رفض": "/reject", "امسح": "/reject",
         "clients": "/clients", "الانشطة": "/clients", "الأنشطة": "/clients", "النشاطات": "/clients",
+        "dev": "/dev", "تطوير": "/dev", "deploy": "/deploy", "ديبلوي": "/deploy", "نشر": "/deploy",
     }
     cmd = table.get(head)
     if not cmd:
@@ -829,8 +831,8 @@ def file_spec(text, system):
                 break
             except urllib.error.HTTPError as e:
                 print("file spec", model, "HTTP", e.code, "attempt", attempt + 1, flush=True)
-                if e.code in (429, 500, 503) and attempt == 0:
-                    time.sleep(2)
+                if e.code in (429, 500, 503) and attempt < 2:
+                    time.sleep(3)
                     continue
                 break
             except Exception as e:
@@ -876,6 +878,245 @@ def handle_file(chat_id, text, code, client, from_voice, owner_mode):
     else:
         send(chat_id, note)
     return True
+
+# ---------------- dev mode: prepare, test, approve, publish ----------------
+try:
+    import devmode
+except Exception as _e:
+    devmode = None
+    print("dev module missing", type(_e).__name__, flush=True)
+
+DEV_LIMIT = int(os.environ.get("DEV_LIMIT") or "5")
+DEV_DEPLOY_LIMIT = int(os.environ.get("DEV_DEPLOY_LIMIT") or "3")
+DEV_MODELS = [m for m in [os.environ.get("GEMINI_DEV_MODEL"), "gemini-4-carbon",
+                          "gemini-3.8-flash", "gemini-3.5-flash-lite"] if m]
+DEV_MEM = {"pending": None}
+
+def dev_gh():
+    if not devmode:
+        return None
+    token = (os.environ.get("GITHUB_TOKEN") or "").strip()
+    if not token:
+        return None
+    repo = os.environ.get("GITHUB_REPO") or "abdalhamedrida5-hue/rafeeq-bot"
+    return devmode.GitHub(token, repo)
+
+def dev_day():
+    return time.strftime("%Y-%m-%d")
+
+def dev_count(kind):
+    if store_ready():
+        try:
+            return int(store_get("rafeeq:dev:" + kind + ":" + dev_day()) or "0")
+        except Exception:
+            return 0
+    return int(DEV_MEM.get("count:" + kind, 0))
+
+def dev_bump(kind):
+    n = dev_count(kind) + 1
+    DEV_MEM["count:" + kind] = n
+    if store_ready():
+        try:
+            store_set("rafeeq:dev:" + kind + ":" + dev_day(), str(n))
+        except Exception:
+            pass
+    return n
+
+def dev_pending():
+    if store_ready():
+        try:
+            raw = store_get("rafeeq:dev:pending")
+            return json.loads(raw) if raw else None
+        except Exception:
+            return None
+    return DEV_MEM.get("pending")
+
+def dev_set_pending(pending):
+    DEV_MEM["pending"] = pending
+    if store_ready():
+        try:
+            store_set("rafeeq:dev:pending", json.dumps(pending, ensure_ascii=False))
+        except Exception:
+            pass
+
+def dev_clear_pending():
+    DEV_MEM["pending"] = None
+    if store_ready():
+        try:
+            store_set("rafeeq:dev:pending", "")
+        except Exception:
+            pass
+
+def dev_model_call(models, system, user, schema=None):
+    body = {"system_instruction": {"parts": [{"text": system}]},
+            "contents": [{"role": "user", "parts": [{"text": user}]}],
+            "generationConfig": {"temperature": 0.3, "maxOutputTokens": 8192}}
+    if schema:
+        body["generationConfig"]["responseMimeType"] = "application/json"
+        body["generationConfig"]["responseSchema"] = schema
+    for model in models:
+        url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + GEMINI_KEY
+        for attempt in range(3):
+            try:
+                data = call(url, body, timeout=180)
+                text = "".join(part.get("text", "") for part in data["candidates"][0]["content"]["parts"]).strip()
+                if text:
+                    print("dev model", model, flush=True)
+                    return text
+                break
+            except urllib.error.HTTPError as e:
+                print("dev model", model, "HTTP", e.code, flush=True)
+                if e.code in (429, 500, 503) and attempt < 2:
+                    time.sleep(3)
+                    continue
+                break
+            except Exception as e:
+                print("dev model", model, type(e).__name__, flush=True)
+                break
+    return None
+
+def dev_gen(schema, rules, user):
+    text = dev_model_call(DEV_MODELS, rules, user, schema)
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except Exception:
+        return None
+
+def dev_review(system, user):
+    return dev_model_call(DEV_MODELS, system, user) or ""
+
+def dev_read_files():
+    files = {}
+    for name in devmode.EDITABLE:
+        with open(os.path.join(BASE, name), encoding="utf-8") as f:
+            files[name] = f.read()
+    return files
+
+def dev_prepare(chat_id, request):
+    try:
+        files = dev_read_files()
+        result = devmode.stage(request, files, BASE, dev_gen, dev_review, dev_gh(), dev_day())
+    except devmode.DevError as e:
+        msg = str(e)
+        if msg.startswith("needs-manual:"):
+            send(chat_id, "الطلب ده محتاج تنفيذ يدوي: " + msg.split(":", 1)[1][:300])
+        elif msg == "no-spec":
+            send(chat_id, "معلش، مقدرتش أفهم المطلوب كويس. اكتبه أوضح شوية.")
+        else:
+            send(chat_id, "الطلب اترفض للحماية: " + msg)
+        print("dev rejected", msg[:90], flush=True)
+        return
+    except Exception as e:
+        print("dev error", type(e).__name__, str(e)[:90], flush=True)
+        send(chat_id, "معلش، حصلت مشكلة وأنا بجهز التعديل. جرب تاني.")
+        return
+    dev_set_pending(result)
+    send(chat_id, devmode.describe(result))
+    print("dev staged", result["id"], "ready", result["ready"], "onbranch", result["staged"], flush=True)
+
+def handle_dev(chat_id, text):
+    if not devmode:
+        send(chat_id, "وضع التطوير مش متحمّل على السيرفر ده.")
+        return
+    arg = text.strip()
+    for prefix in ("/dev", "dev", "تطوير"):
+        if arg.lower().startswith(prefix):
+            arg = arg[len(prefix):].strip(" :—-")
+            break
+    low = arg.lower()
+
+    if low in ("", "status", "حالة"):
+        pending = dev_pending()
+        if pending:
+            send(chat_id, devmode.describe(pending))
+        else:
+            send(chat_id, "مفيش تعديل مستني. اكتب: dev <الطلب>\nمثال: dev خلي رسالة الترحيب تقول أهلاً بيك يا فندم")
+        return
+
+    if low.startswith("rollback") or low.startswith("رجوع"):
+        gh = dev_gh()
+        if gh is None:
+            send(chat_id, "الرجوع محتاج توكن جيت هاب. قول لإنستنكت يضيفه.")
+            return
+        parts = arg.split()
+        tag = parts[1] if len(parts) > 1 else ""
+        if not tag and store_ready():
+            try:
+                tag = store_get("rafeeq:dev:lastbackup") or ""
+            except Exception:
+                tag = ""
+        if not tag:
+            send(chat_id, "محتاج اسم النسخة الاحتياطية: dev rollback backup-YYYYMMDD-HHMMSS")
+            return
+        try:
+            rep = devmode.rollback(gh, tag)
+        except Exception as e:
+            print("dev rollback error", type(e).__name__, str(e)[:90], flush=True)
+            send(chat_id, "الرجوع فشل (" + type(e).__name__ + "). النسخة الحالية زي ما هي.")
+            return
+        print("dev rollback", rep["tag"], rep["sha"], flush=True)
+        send(chat_id, "رجعت للنسخة " + rep["tag"] + " ✅ (" + rep["sha"] + ")\nالسيرفر بيعيد التشغيل، استنى دقيقة.")
+        return
+
+    if dev_pending():
+        send(chat_id, "فيه تعديل مستني قرارك الأول: deploy yes أو deploy no.")
+        return
+    if dev_count("edit") >= DEV_LIMIT:
+        send(chat_id, "وصلت لحد التعديلات في اليوم (" + str(DEV_LIMIT) + "). جرب بكرة.")
+        return
+    if len(arg) < 8:
+        send(chat_id, "اكتب الطلب بعد كلمة dev، مثال: dev خلي رسالة الترحيب تقول أهلاً بيك يا فندم")
+        return
+
+    dev_bump("edit")
+    send(chat_id, "تمام، بشتغل على التعديل ده في نسخة منفصلة وأجربه وأراجعه، وبعدين أبعتلك الملخص.\n\n" + arg[:200])
+    threading.Thread(target=dev_prepare, args=(chat_id, arg), daemon=True).start()
+
+def handle_deploy(chat_id, text):
+    if not devmode:
+        send(chat_id, "وضع التطوير مش متحمّل على السيرفر ده.")
+        return
+    choice = devmode.parse_deploy(text)
+    pending = dev_pending()
+    if not choice:
+        send(chat_id, "اكتب: deploy yes للنشر أو deploy no للإلغاء.")
+        return
+    if not pending:
+        send(chat_id, "مفيش تعديل مستني موافقتك.")
+        return
+    if choice == "no":
+        dev_clear_pending()
+        print("dev canceled", pending.get("id"), flush=True)
+        send(chat_id, "تمام، اتلغى. مفيش أي حاجة اتنشرت، والبوت شغال زي ما هو.")
+        return
+    if not pending.get("ready"):
+        send(chat_id, "التعديل مش جاهز للنشر (اختبار أو مراجعة مش ناجحة). اكتب deploy no وأنا ألغيه.")
+        return
+    if dev_count("deploy") >= DEV_DEPLOY_LIMIT:
+        send(chat_id, "وصلت لحد النشر في اليوم (" + str(DEV_DEPLOY_LIMIT) + "). جرب بكرة.")
+        return
+    gh = dev_gh()
+    if gh is None:
+        send(chat_id, "محتاج توكن جيت هاب عشان أنشر. قول لإنستنكت يضيفه وأنا أنفذ على طول.")
+        return
+    try:
+        rep = devmode.publish(pending, gh)
+    except Exception as e:
+        print("dev publish error", type(e).__name__, str(e)[:90], flush=True)
+        send(chat_id, "النشر فشل (" + type(e).__name__ + "). النسخة الحالية زي ما هي.")
+        return
+    dev_bump("deploy")
+    dev_clear_pending()
+    if store_ready():
+        try:
+            store_set("rafeeq:dev:lastbackup", rep["tag"])
+        except Exception:
+            pass
+    print("dev published", rep["tag"], rep["sha"], flush=True)
+    send(chat_id, "اتنشر ✅ (" + rep["sha"] + ")\nنسخة احتياطية: " + rep["tag"]
+                  + "\nالسيرفر بيعيد التشغيل دلوقتي، استنى دقيقة وجرب.\nلو حصلت مشكلة: dev rollback")
 
 def handle(msg):
     chat_id = msg["chat"]["id"]
@@ -991,6 +1232,12 @@ def handle(msg):
             if args[0] not in CLIENTS:
                 save_client(args[0], c)
             send(chat_id, "تمام، صوت " + c["name"] + " بقى: " + (c["voice"] or "auto"))
+            return
+        if low.startswith("/deploy"):
+            handle_deploy(chat_id, low)
+            return
+        if low.startswith("/dev") or low.startswith("dev ") or low.startswith("تطوير"):
+            handle_dev(chat_id, text.strip())
             return
         if low.startswith("/pending"):
             send(chat_id, pending_list_text())
@@ -1213,7 +1460,8 @@ if __name__ == "__main__":
         edge_ok = "off"
     print("voice tts=" + VOICE_TTS_MODEL, "stt=" + VOICE_STT_MODEL, "max=" + str(VOICE_MAX_SECONDS) + "s",
           "ffmpeg=" + (shutil.which("ffmpeg") or "none"), "voice_switch=" + ("on" if voice_on() else "off"),
-          "edge=" + edge_ok, "files=" + ("on" if gen_files else "off"), flush=True)
+          "edge=" + edge_ok, "files=" + ("on" if gen_files else "off"),
+          "dev=" + ("on" if (devmode and dev_gh()) else "off"), flush=True)
     load_bindings()
     load_local_clients()
     refresh_dynamic()
