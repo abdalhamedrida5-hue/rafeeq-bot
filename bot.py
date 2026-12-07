@@ -703,7 +703,8 @@ def owner_help():
     return ("أوامر الإدارة:\n/clients — قايمة الأنشطة\n/pending — الطلبات المستنية موافقتك\n"
             "/approve الكود — تفعيل نشاط\n/reject الكود — رفض ومسح نشاط\n"
             "/link الكود — لينك النشاط\n/client الكود — تجرب انت وضع النشاط ده\n/client off — رجع لوضعك\n/reset — امسح المحادثة\n"
-            "/voice — الرد الصوتي (on/off) وصوت كل نشاط")
+            "/voice — الرد الصوتي (on/off) وصوت كل نشاط\n"
+            "الملفات: اطلب \"اعملي ميزانية إكسل\" أو \"عرض سعر PDF\" وأنا أجهزه وأبعته ملف.")
 
 def pending_clients():
     rows = [(code, c) for code, c in all_clients().items() if not is_approved(c)]
@@ -757,6 +758,124 @@ def bare_owner_command(low):
     if not cmd:
         return None
     return cmd + ((" " + rest) if rest else "")
+
+# ---------------- files: xlsx / docx / pdf ----------------
+try:
+    import gen_files
+except Exception as _e:
+    gen_files = None
+    print("files module missing", type(_e).__name__, flush=True)
+
+FILE_LIMIT = 6
+FILE_WINDOW = 3600
+FILE_RATE = {}
+FILE_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "ask": {"type": "STRING"},
+        "kind": {"type": "STRING", "enum": ["xlsx", "docx", "pdf"]},
+        "title": {"type": "STRING"},
+        "filename": {"type": "STRING"},
+        "blocks": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "type": {"type": "STRING", "enum": ["heading", "para", "bullets", "kv", "table"]},
+                    "text": {"type": "STRING"},
+                    "items": {"type": "ARRAY", "items": {"type": "STRING"}},
+                    "pairs": {"type": "ARRAY", "items": {"type": "ARRAY", "items": {"type": "STRING"}}},
+                    "columns": {"type": "ARRAY", "items": {"type": "STRING"}},
+                    "rows": {"type": "ARRAY", "items": {"type": "ARRAY", "items": {"type": "STRING"}}},
+                },
+                "required": ["type"],
+            },
+        },
+    },
+    "required": ["kind", "title", "blocks"],
+}
+FILE_RULES = """## تجهيز الملفات
+- لما حد يطلب منك ملف، رجّع JSON بالمخطط المطلوب وبس، من غير أي كلام بره الـ JSON.
+- kind: xlsx للجداول والميزانيات والفواتير والحسابات. docx للمقالات والعقود والخطابات والسي في ونصوص الإعلانات. pdf لعروض الأسعار والتقارير والمستندات اللي بتتطبع.
+- title عنوان قصير، و filename اسم الملف من غير امتداد.
+- blocks: heading للأقسام، para للفقرات، bullets للنقاط، kv للتفاصيل (pairs كل عنصر [الاسم, القيمة])، table للجداول (columns + rows).
+- استخدم بيانات النشاط اللي فوق لو الطلب محتاجها.
+- ممنوع تختلق أرقام أو أسعار أو بيانات. أي رقم مش موجود في طلب العميل ولا في معلومات النشاط سيبه "____".
+- لو ناقصك معلومة أساسية قبل ما تعمل الملف، رجّع ask بسؤال واحد قصير و blocks فاضية. ده بيشمل الطلبات العامة زي "اعملي عرض سعر" أو "اعملي ميزانية" من غير ما يحدد الخدمة أو البنود أو الأرقام: اسأل بدل ما تعمل ملف فاضي أو تحط أرقام من عندك."""
+
+def file_allowed(chat_id):
+    now = time.time()
+    lst = [t for t in FILE_RATE.get(str(chat_id), []) if now - t < FILE_WINDOW]
+    FILE_RATE[str(chat_id)] = lst
+    return len(lst) < FILE_LIMIT
+
+def file_spec(text, system):
+    body = {"system_instruction": {"parts": [{"text": system + "\n\n" + FILE_RULES}]},
+            "contents": [{"role": "user", "parts": [{"text": text}]}],
+            "generationConfig": {"temperature": 0.4, "maxOutputTokens": 6000,
+                                 "responseMimeType": "application/json",
+                                 "responseSchema": FILE_SCHEMA}}
+    order = ([GOOD["m"]] if GOOD["m"] else []) + [m for m in MODELS if m != GOOD["m"]]
+    for model in order:
+        url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + GEMINI_KEY
+        for attempt in range(2):
+            try:
+                data = call(url, body, timeout=120)
+                raw = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]).strip()
+                spec = json.loads(raw)
+                if isinstance(spec, dict):
+                    GOOD["m"] = model
+                    return spec
+                break
+            except urllib.error.HTTPError as e:
+                print("file spec", model, "HTTP", e.code, "attempt", attempt + 1, flush=True)
+                if e.code in (429, 500, 503) and attempt == 0:
+                    time.sleep(2)
+                    continue
+                break
+            except Exception as e:
+                print("file spec", model, type(e).__name__, flush=True)
+                break
+    return None
+
+def handle_file(chat_id, text, code, client, from_voice, owner_mode):
+    if not gen_files:
+        return False
+    if not owner_mode and not client:
+        return False
+    if not file_allowed(chat_id):
+        send(chat_id, "معلش، عملت ملفات كتير في وقت قصير. استنى شوية وجرب تاني.")
+        return True
+    system = SYSTEM_OWNER if owner_mode else customer_system(client)
+    spec = file_spec(text, system)
+    if not spec:
+        send(chat_id, "معلش، مش قادر أجهّز الملف دلوقتي. جرب تاني بعد شوية.")
+        return True
+    ask = (spec.get("ask") or "").strip()
+    if ask and not (spec.get("blocks") or []):
+        print("file ask", code, ask[:80].replace("\n", " "), flush=True)
+        send(chat_id, ask)
+        return True
+    try:
+        kind, filename, mime, data = gen_files.build(spec)
+    except Exception as e:
+        print("file build error", type(e).__name__, str(e)[:60], flush=True)
+        send(chat_id, "معلش، حصلت مشكلة وأنا بجهّز الملف. جرب توصفلي المطلوب تاني.")
+        return True
+    try:
+        tg_upload(chat_id, "sendDocument", "document", filename, mime, data)
+    except Exception as e:
+        print("file send error", type(e).__name__, flush=True)
+        send(chat_id, "معلش، الملف اتعمل بس مش قادر أبعته. جرب تاني.")
+        return True
+    FILE_RATE.setdefault(str(chat_id), []).append(time.time())
+    print("file out", code, kind, filename, len(data), flush=True)
+    note = "الملف جاهز يا معلم 👇" if owner_mode else "اتفضل الملف يا فندم 👇"
+    if from_voice and voice_on():
+        send_reply(chat_id, note, code, str(chat_id), True)
+    else:
+        send(chat_id, note)
+    return True
 
 def handle(msg):
     chat_id = msg["chat"]["id"]
@@ -938,6 +1057,13 @@ def handle(msg):
             send(chat_id, "الأمر ده مش معروف عندي.\n" + owner_help_short())
             return
 
+    if gen_files and gen_files.wants_file(text):
+        f_owner = owner and str(chat_id) not in bindings
+        f_code, f_client = ("owner", None) if f_owner else client_for(chat_id)
+        if f_owner or is_approved(f_client):
+            if handle_file(chat_id, text, f_code, f_client, from_voice, f_owner):
+                return
+
     if owner and str(chat_id) not in bindings:
         reply = ask_gemini(("owner", str(chat_id)), SYSTEM_OWNER, text)
         if reply is None:
@@ -1087,7 +1213,7 @@ if __name__ == "__main__":
         edge_ok = "off"
     print("voice tts=" + VOICE_TTS_MODEL, "stt=" + VOICE_STT_MODEL, "max=" + str(VOICE_MAX_SECONDS) + "s",
           "ffmpeg=" + (shutil.which("ffmpeg") or "none"), "voice_switch=" + ("on" if voice_on() else "off"),
-          "edge=" + edge_ok, flush=True)
+          "edge=" + edge_ok, "files=" + ("on" if gen_files else "off"), flush=True)
     load_bindings()
     load_local_clients()
     refresh_dynamic()
