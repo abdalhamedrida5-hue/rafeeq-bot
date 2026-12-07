@@ -19,8 +19,9 @@ def load_clients():
 CONF = load_clients()
 CLIENTS = CONF["clients"]
 DEFAULT_CODE = CONF.get("default") or next(iter(CLIENTS))
-STORE_URL = (os.environ.get("UPSTASH_REDIS_REST_URL") or "").rstrip("/")
-STORE_TOKEN = os.environ.get("UPSTASH_REDIS_REST_TOKEN") or ""
+STORE_URL = (os.environ.get("UPSTASH_RAFEEQ_REST_URL") or os.environ.get("UPSTASH_REDIS_REST_URL") or "").rstrip("/")
+STORE_TOKEN = os.environ.get("UPSTASH_RAFEEQ_REST_TOKEN") or os.environ.get("UPSTASH_REDIS_REST_TOKEN") or ""
+STORE_SOURCE = "rafeeq" if os.environ.get("UPSTASH_RAFEEQ_REST_URL") else ("shared" if os.environ.get("UPSTASH_REDIS_REST_URL") else "none")
 DYNAMIC = {}
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "https://rafeeq-bot.onrender.com")
 REGISTER_CODE = os.environ.get("REGISTER_CODE") or ""
@@ -392,7 +393,7 @@ def make_client(form):
 
 def register(form):
     if REGISTER_CODE and (form.get("code", [""])[0] or "").strip() != REGISTER_CODE:
-        return None, None, "كود التسجيل غلط."
+        return None, None, "كود التسجيل غلط. راجع الكود اللي خدته من صاحب رفيق وجرب تاني."
     code, client = make_client(form)
     if not code:
         return None, None, client
@@ -629,7 +630,7 @@ class H(BaseHTTPRequestHandler):
         pass
 
 if __name__ == "__main__":
-    print("rafeeq start owners=", len(OWNER_IDS), "clients=", len(CLIENTS), "default=", DEFAULT_CODE, "store=" + ("on" if store_ready() else "off"), flush=True)
+    print("rafeeq start owners=", len(OWNER_IDS), "clients=", len(CLIENTS), "default=", DEFAULT_CODE, "store=" + ("on:" + STORE_SOURCE if store_ready() else "off"), flush=True)
     load_bindings()
     load_local_clients()
     refresh_dynamic()
