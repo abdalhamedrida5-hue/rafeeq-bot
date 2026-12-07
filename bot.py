@@ -28,6 +28,9 @@ VOICE_MAX_SECONDS = int(os.environ.get("VOICE_MAX_SECONDS") or "60")
 VOICE_TTS_MODEL = os.environ.get("VOICE_TTS_MODEL") or "gemini-3.8-flash-lite-tts"
 VOICE_STT_MODEL = os.environ.get("VOICE_STT_MODEL") or "gemini-3.5-transcribe"
 VOICES = {"female": ["Kore", "Aoede"], "male": ["Charon", "Orus"]}
+VOICE_EDGE = {"female": "ar-EG-SalmaNeural", "male": "ar-EG-ShakirNeural"}
+VOICE_EDGE_VARY = [("+0%", "+0Hz"), ("-6%", "-3Hz"), ("+8%", "+3Hz")]
+EDGE = {"fails": 0, "until": 0}
 VOICE_FAIL_MSG = "معلش، الصوت مش واضح عندي. ابعت تاني أو اكتب رسالتك."
 VOICE_ERR_MSG = "معلش، مش قادر أسمع الرسالة دلوقتي. جرب تاني بعد شوية أو اكتب رسالتك."
 VOICE_LONG_MSG = "الصوت طويل شويّة (أقصى " + str(VOICE_MAX_SECONDS) + " ثانية). ابعت حاجة أقصر أو اكتب رسالتك."
@@ -332,7 +335,7 @@ def set_setting(name, value):
 def voice_on():
     return (get_setting("voice", "on") or "on").strip().lower() != "off"
 
-def pick_voice(code, session):
+def voice_choice(code, session):
     c = get_client(code) or {}
     pref = (c.get("voice") or "").strip().lower()
     seed = code + "|" + str(session)
@@ -341,8 +344,17 @@ def pick_voice(code, session):
         gender = pref
     else:
         gender = "male" if int(h[:8], 16) % 2 else "female"
+    return gender, h
+
+def pick_voice(code, session):
+    gender, h = voice_choice(code, session)
     pool = VOICES[gender]
     return pool[int(h[8:16], 16) % len(pool)]
+
+def pick_edge(code, session):
+    gender, h = voice_choice(code, session)
+    rate, pitch = VOICE_EDGE_VARY[int(h[16:24], 16) % len(VOICE_EDGE_VARY)]
+    return VOICE_EDGE[gender], rate, pitch
 
 def tg_download(file_id):
     info = call(f"{TG}/getFile", {"file_id": file_id})
@@ -450,15 +462,74 @@ def wav_to_mp3(wav_bytes):
     enc.set_quality(5)
     return bytes(enc.encode(wav_pcm(wav_bytes)) + enc.flush())
 
+def edge_tts_mp3(text, voice, rate="+0%", pitch="+0Hz"):
+    import asyncio
+    import edge_tts
+
+    async def go():
+        comm = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch)
+        buf = bytearray()
+        async for chunk in comm.stream():
+            if chunk.get("type") == "audio" and chunk.get("data"):
+                buf += chunk["data"]
+        return bytes(buf)
+
+    return asyncio.run(go())
+
+def mp3_to_ogg(data):
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        return None
+    tag = secrets.token_hex(4)
+    tmp_in = "/tmp/tts_" + tag + ".mp3"
+    tmp_out = "/tmp/tts_" + tag + ".ogg"
+    try:
+        with open(tmp_in, "wb") as f:
+            f.write(data)
+        subprocess.run([ff, "-y", "-loglevel", "error", "-i", tmp_in, "-c:a", "libopus", "-b:a", "32k",
+                        "-ar", "48000", "-ac", "1", tmp_out], check=True, timeout=60)
+        with open(tmp_out, "rb") as f:
+            return f.read()
+    except Exception:
+        return None
+    finally:
+        for p in (tmp_in, tmp_out):
+            try:
+                os.remove(p)
+            except Exception:
+                pass
+
 def tts_voice_note(text, code, session):
-    voice = pick_voice(code, session)
-    wav = pcm_wav(tts_pcm(text, voice))
-    ogg = wav_to_ogg(wav)
-    if ogg:
-        return ("ogg", ogg, "audio/ogg"), voice
-    mp3 = wav_to_mp3(wav)
-    if mp3:
-        return ("mp3", mp3, "audio/mpeg"), voice
+    voice, rate, pitch = pick_edge(code, session)
+    if time.time() >= EDGE["until"]:
+        for attempt in range(2):
+            try:
+                mp3 = edge_tts_mp3(text, voice, rate, pitch)
+                if mp3:
+                    ogg = mp3_to_ogg(mp3)
+                    EDGE["fails"] = 0
+                    if ogg:
+                        return ("ogg", ogg, "audio/ogg"), voice
+                    return ("mp3", mp3, "audio/mpeg"), voice
+                print("edge tts empty", "attempt", attempt + 1, flush=True)
+            except Exception as e:
+                print("edge tts error", type(e).__name__, "attempt", attempt + 1, flush=True)
+            time.sleep(1.5)
+        EDGE["fails"] += 1
+        if EDGE["fails"] >= 3:
+            EDGE["until"] = time.time() + 600
+            print("edge tts paused 10m after", EDGE["fails"], "fails", flush=True)
+    gvoice = pick_voice(code, session)
+    try:
+        wav = pcm_wav(tts_pcm(text, gvoice))
+        ogg = wav_to_ogg(wav)
+        if ogg:
+            return ("ogg", ogg, "audio/ogg"), gvoice
+        mp3 = wav_to_mp3(wav)
+        if mp3:
+            return ("mp3", mp3, "audio/mpeg"), gvoice
+    except Exception as e:
+        print("gemini tts error", type(e).__name__, flush=True)
     return None, voice
 
 def tg_upload(chat_id, method, field, filename, mime, data):
@@ -1009,8 +1080,14 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     print("rafeeq start owners=", len(OWNER_IDS), "clients=", len(CLIENTS), "default=", DEFAULT_CODE, "store=" + ("on:" + STORE_SOURCE if store_ready() else "off"), flush=True)
+    try:
+        import edge_tts as _e
+        edge_ok = "on"
+    except Exception:
+        edge_ok = "off"
     print("voice tts=" + VOICE_TTS_MODEL, "stt=" + VOICE_STT_MODEL, "max=" + str(VOICE_MAX_SECONDS) + "s",
-          "ffmpeg=" + (shutil.which("ffmpeg") or "none"), "voice_switch=" + ("on" if voice_on() else "off"), flush=True)
+          "ffmpeg=" + (shutil.which("ffmpeg") or "none"), "voice_switch=" + ("on" if voice_on() else "off"),
+          "edge=" + edge_ok, flush=True)
     load_bindings()
     load_local_clients()
     refresh_dynamic()
