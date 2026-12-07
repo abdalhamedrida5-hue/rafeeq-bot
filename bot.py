@@ -453,6 +453,41 @@ def owner_help():
             "/approve الكود — تفعيل نشاط\n/reject الكود — رفض ومسح نشاط\n"
             "/link الكود — لينك النشاط\n/client الكود — تجرب انت وضع النشاط ده\n/client off — رجع لوضعك\n/reset — امسح المحادثة")
 
+def pending_clients():
+    rows = [(code, c) for code, c in all_clients().items() if not is_approved(c)]
+    rows.sort(key=lambda kv: kv[1].get("created") or 0)
+    return rows
+
+def pending_list_text():
+    rows = pending_clients()
+    if not rows:
+        return "مفيش طلبات مستنية موافقتك دلوقتي."
+    lines = ["طلبات مستنية موافقتك (" + str(len(rows)) + "):"]
+    for i, (code, c) in enumerate(rows, 1):
+        when = time.strftime("%d/%m %H:%M", time.localtime(c.get("created") or 0)) if c.get("created") else ""
+        lines.append(str(i) + ". " + code + " — " + c["name"] + " (" + c["owner_name"] + ")" + (" — " + when if when else ""))
+    lines.append("")
+    lines.append("للتفعيل: /approve الكود أو /approve الرقم")
+    lines.append("للرفض: /reject الكود أو /reject الرقم")
+    return "\n".join(lines)
+
+def pick_pending(arg):
+    rows = pending_clients()
+    if arg.isdigit():
+        i = int(arg)
+        if 1 <= i <= len(rows):
+            return rows[i - 1][0], None
+        return None, "مفيش رقم " + arg + " في القايمة. اكتب /pending تشوف الأرقام."
+    if arg in CLIENTS:
+        return None, "الكود " + arg + " نشاط أساسي في clients.json، شغال بالفعل."
+    if not get_client(arg):
+        return None, "الكود " + arg + " مش موجود عندي — يمكن اتمسح أو اتكتب غلط. اكتب /pending تشوف المتاح."
+    return arg, None
+
+def owner_help_short():
+    return ("أوامر الإدارة:\n/pending — الطلبات المستنية\n/approve الكود أو الرقم\n/reject الكود أو الرقم\n"
+            "/clients — الأنشطة\n/link الكود — لينك النشاط\n/client الكود — تجربة وضع النشاط\n/client off — رجوع\n/reset — مسح المحادثة")
+
 def handle(msg):
     chat_id = msg["chat"]["id"]
     user = msg.get("from", {})
@@ -506,29 +541,21 @@ def handle(msg):
             send(chat_id, "\n".join(lines))
             return
         if low.startswith("/pending"):
-            rows = [(code, c) for code, c in all_clients().items() if not is_approved(c)]
-            if not rows:
-                send(chat_id, "مفيش طلبات مستنية موافقتك دلوقتي.")
-                return
-            lines = ["طلبات مستنية موافقتك (" + str(len(rows)) + "):"]
-            for code, c in rows:
-                when = time.strftime("%d/%m %H:%M", time.localtime(c.get("created") or 0)) if c.get("created") else ""
-                lines.append("• " + code + " — " + c["name"] + " (" + c["owner_name"] + ")" + (" — " + when if when else ""))
-            lines.append("\n/approve الكود للتفعيل، /reject الكود للرفض.")
-            send(chat_id, "\n".join(lines))
+            send(chat_id, pending_list_text())
             return
         if low.startswith("/approve"):
-            code = low[8:].strip()
-            if not code:
-                send(chat_id, "ابعت الكود مع الأمر: /approve الكود")
+            arg = low[8:].strip()
+            if not arg:
+                txt = pending_list_text()
+                if not pending_clients():
+                    txt += "\n\nاستخدم /approve الكود أو /approve الرقم."
+                send(chat_id, txt)
                 return
-            if code in CLIENTS:
-                send(chat_id, "ده نشاط أساسي في clients.json، شغال بالفعل.")
+            code, err = pick_pending(arg)
+            if err:
+                send(chat_id, err)
                 return
             c = get_client(code)
-            if not c:
-                send(chat_id, "الكود ده مش موجود. استخدم /pending.")
-                return
             c["status"] = "approved"
             DYNAMIC[code] = c
             save_client(code, c)
@@ -536,17 +563,18 @@ def handle(msg):
             print("approved", code, flush=True)
             return
         if low.startswith("/reject"):
-            code = low[7:].strip()
-            if not code:
-                send(chat_id, "ابعت الكود مع الأمر: /reject الكود")
+            arg = low[7:].strip()
+            if not arg:
+                txt = pending_list_text()
+                if not pending_clients():
+                    txt += "\n\nاستخدم /reject الكود أو /reject الرقم."
+                send(chat_id, txt)
                 return
-            if code in CLIENTS:
-                send(chat_id, "ده نشاط أساسي في clients.json، مش بيتمسح من هنا.")
+            code, err = pick_pending(arg)
+            if err:
+                send(chat_id, err)
                 return
             c = get_client(code)
-            if not c:
-                send(chat_id, "الكود ده مش موجود. استخدم /pending.")
-                return
             DYNAMIC.pop(code, None)
             if store_ready():
                 store_srem("rafeeq:clients", code)
@@ -557,7 +585,7 @@ def handle(msg):
         if low.startswith("/link"):
             code = low[5:].strip() or DEFAULT_CODE
             if not get_client(code):
-                send(chat_id, "الكود ده مش موجود. استخدم /clients.")
+                send(chat_id, "الكود " + code + " مش موجود عندي — يمكن اتمسح أو اتكتب غلط. /clients بيوريك المتاح.")
                 return
             send(chat_id, "https://t.me/" + BOT_USERNAME + "?start=" + code)
             return
@@ -571,7 +599,10 @@ def handle(msg):
             if bind(chat_id, code):
                 send(chat_id, "تمام، هرد عليك دلوقتي كأني شغال مع عملاء " + get_client(code)["name"] + ". /client off ترجع لوضعك.")
             else:
-                send(chat_id, "الكود ده مش موجود. استخدم /clients.")
+                send(chat_id, "الكود " + code + " مش موجود عندي — يمكن اتمسح أو اتكتب غلط. /clients بيوريك المتاح.")
+            return
+        if text.startswith("/"):
+            send(chat_id, "الأمر ده مش معروف عندي.\n" + owner_help_short())
             return
 
     if owner and str(chat_id) not in bindings:
