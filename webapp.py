@@ -7,6 +7,7 @@ import os
 import sys
 import json
 import hmac
+import binascii
 import time
 import html
 import secrets
@@ -47,6 +48,15 @@ def ensure_pw_schema():
         "ALTER TABLE users ALTER COLUMN google_sub DROP NOT NULL",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT",
         "CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_uniq ON users (lower(email))",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS session_ver INTEGER NOT NULL DEFAULT 0",
+        """CREATE TABLE IF NOT EXISTS pw_resets (
+             token_hash TEXT PRIMARY KEY,
+             user_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+             created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+             expires_at TIMESTAMPTZ NOT NULL,
+             used_at    TIMESTAMPTZ)""",
+        "CREATE INDEX IF NOT EXISTS pw_resets_user_idx ON pw_resets (user_id)",
+        "ALTER TABLE pw_resets ADD COLUMN IF NOT EXISTS token_raw TEXT",
     ):
         try:
             q(stmt)
@@ -136,20 +146,34 @@ def _sign(payload):
     return hmac.new(SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()[:40]
 
 
-def make_session(uid):
+def make_session(uid, ver=None):
+    if ver is None:
+        try:
+            r = q1("SELECT session_ver FROM users WHERE id=%s", (uid,))
+            ver = int(r[0] or 0) if r else 0
+        except Exception:
+            ver = 0
     exp = int(time.time()) + SESSION_DAYS * 86400
-    body = str(uid) + "." + str(exp)
+    body = str(uid) + "." + str(int(ver)) + "." + str(exp)
     return body + "." + _sign(body)
 
 
 def read_session(tok):
+    """Returns (uid, ver) or None. Accepts the older 3-part cookie as ver 0."""
     try:
-        uid, exp, sig = (tok or "").split(".")
-        if _sign(uid + "." + exp) != sig:
+        parts = (tok or "").split(".")
+        if len(parts) == 3:
+            uid, exp, sig = parts
+            ver = 0
+        elif len(parts) == 4:
+            uid, ver, exp, sig = parts
+        else:
+            return None
+        if _sign(uid + "." + ver + "." + exp) != sig:
             return None
         if int(exp) < time.time():
             return None
-        return int(uid)
+        return int(uid), int(ver)
     except Exception:
         return None
 
@@ -166,17 +190,20 @@ def cookies(h):
 
 def current_user(h):
     ck = cookies(h)
-    uid = read_session(ck.get(COOKIE))
-    if not uid:
+    sess = read_session(ck.get(COOKIE))
+    if not sess:
         return None
+    uid, ver = sess
     try:
-        r = q1("SELECT id,email,name,picture,is_admin,status,plan,plan_expires_at FROM users WHERE id=%s", (uid,))
+        r = q1("SELECT id,email,name,picture,is_admin,status,plan,plan_expires_at,session_ver,password_hash FROM users WHERE id=%s", (uid,))
     except Exception:
         return None
     if not r:
         return None
+    if int(r[8] or 0) != ver:
+        return None
     u = {"id": r[0], "email": r[1], "name": r[2], "picture": r[3], "is_admin": bool(r[4]),
-         "status": r[5], "plan": r[6], "exp": r[7]}
+         "status": r[5], "plan": r[6], "exp": r[7], "has_pw": bool(r[9])}
     if u["status"] != "active":
         return None
     if u["plan"] in ("monthly", "yearly") and u["exp"] and u["exp"].timestamp() < time.time():
@@ -324,7 +351,7 @@ def landing(user=None, tok=None):
 <div class="card" style="text-align:center;padding:26px 16px">
   <span class="badge">بيشتغل من المتصفح · من غير تليجرام</span>
   <h1>رفيق: مساعدك في حماية موقعك وشغلك التقني</h1>
-  <p class="muted">اسأل بالعربي، خد إجابة عملية قصيرة، وملفات جاهزة. دخول بحساب Google، من غير باسورد.</p>
+  <p class="muted">اسأل بالعربي، خد إجابة عملية قصيرة، وملفات جاهزة. دخول بحساب Google أو بالإيميل والباسورد.</p>
   <p class="muted" style="margin-top:6px">التجربة المجانية: 10 رسائل وملف واحد في اليوم — من غير كارت.</p>
   __SIGNIN__
 </div>
@@ -642,6 +669,30 @@ def dash(user, msg="", err="", tok=None):
     if msg:
         notice = '<div class="card" style="border-color:#238636;background:#0f2417">' + html.escape(msg) + "</div>"
     admin_link = '<p><a href="/admin">لوحة الإدارة</a></p>' if is_admin(user) else ""
+    if PW_AUTH and user.get("has_pw"):
+        pwcard = """
+<div class="card">
+  <h2>تغيير الباسورد</h2>
+  <form method="POST" action="/app/password">
+    <input type="hidden" name="_csrf" value="__CSRF__">
+    <input name="current" type="password" placeholder="الباسورد الحالي" autocomplete="current-password" required>
+    <input name="new" type="password" placeholder="الباسورد الجديد (8 حروف على الأقل)" autocomplete="new-password" required style="margin-top:8px">
+    <button class="btn" style="margin-top:10px">غيّر</button>
+  </form>
+</div>"""
+    elif PW_AUTH:
+        pwcard = """
+<div class="card">
+  <h2>أضف باسورد لحسابك</h2>
+  <p class="muted">حسابك داخل بجوجل. لو عايز تدخل بالإيميل والباسورد كمان، حط باسورد هنا — نفس الحساب مش حساب تاني.</p>
+  <form method="POST" action="/app/password">
+    <input type="hidden" name="_csrf" value="__CSRF__">
+    <input name="new" type="password" placeholder="الباسورد (8 حروف على الأقل)" autocomplete="new-password" required>
+    <button class="btn" style="margin-top:10px">حط الباسورد</button>
+  </form>
+</div>"""
+    else:
+        pwcard = ""
     body = """
 """ + notice + """
 __PLANBOX__
@@ -664,6 +715,7 @@ __PLANBOX__
   </div>
 </div>
 
+__PWCARD__
 <div class="card">
   <h2>كلّم رفيق</h2>
   <div class="chat" id="chat"><div class="msg bot">أهلاً """ + html.escape((user["name"] or "").split(" ")[0]) + """. اسألني في أمان موقعك، الموبايل، التصميم ثلاثي الأبعاد، الأوتوكاد، أو المحاسبة.</div></div>
@@ -711,6 +763,7 @@ document.getElementById('f').addEventListener('submit', async (e)=>{
                    '<h3>اشتراكك شغال</h3><p class="muted" style="margin:6px 0">خطة ' + html.escape(plan_ar) +
                    ' لحد ' + html.escape(exp) + ' — 200 رسالة و100 ملف في اليوم.</p></div>')
     body = body.replace("__PLANBOX__", planbox)
+    body = body.replace("__PWCARD__", pwcard)
     body = body.replace("__TOOLS__", tools_card(user, tok or csrf_token()))
     return page("لوحتي", body, user).replace("__CSRF__", tok or csrf_token())
 
@@ -737,6 +790,22 @@ def admin_page(user, msg="", codes=None, err="", tok=None):
                  "</span></td><td>" + html.escape(PLAN_AR.get(plan, plan)) + "</td><td>" +
                  (u[4].strftime("%Y-%m-%d") if u[4] else "—") + "</td><td>" + html.escape(u[5]) +
                  ("</td><td>✔" if u[6] else "</td><td>—") + "</td></tr>")
+    resets_html = ""
+    if PW_AUTH:
+        try:
+            pend = q("""SELECT u.email, r.token_raw, r.expires_at FROM pw_resets r JOIN users u ON u.id=r.user_id
+                        WHERE r.used_at IS NULL AND r.expires_at > now() ORDER BY r.created_at DESC LIMIT 10""")
+        except Exception:
+            pend = []
+        if pend:
+            resets_html = ('<div class="card"><h2>طلبات استرجاع باسورد</h2>'
+                           '<p class="muted">مفيش إيميل متظبط، فابعت اللينك للعميل بنفسك. اللينك صالح 90 دقيقة.</p><table>'
+                           '<tr><th>الإيميل</th><th>اللينك</th></tr>')
+            for e, tk, ex in pend:
+                link = PUBLIC + "/auth/reset?t=" + str(tk or "")
+                resets_html += ("<tr><td>" + html.escape(str(e)) + "</td><td><code style=\"font-size:11px\">" +
+                                html.escape(link) + "</code></td></tr>")
+            resets_html += "</table></div>"
     codes_html = ""
     if codes:
         codes_html = '<div class="card"><h2>الأكواد الجديدة</h2><p class="muted">انسخها واطبعها. كل كود بيتستخدم مرة واحدة.</p><table>'
@@ -760,7 +829,7 @@ def admin_page(user, msg="", codes=None, err="", tok=None):
     <button class="btn blue">ولّد</button>
   </form>
 </div>
-""" + codes_html + """
+""" + codes_html + resets_html + """
 <div class="card">
   <h2>آخر المستخدمين</h2>
   <table><tr><th>#</th><th>الحساب</th><th>الخطة</th><th>ينتهي</th><th>الحالة</th><th>أدمن</th></tr>""" + rows + """</table>
@@ -869,6 +938,85 @@ def _email_ok(email):
     return bool(re.match(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$", email or ""))
 
 
+def _tok_for(h):
+    ck = cookies(h)
+    t = ck.get(CSRF)
+    if not t or len(t) < 20:
+        t = csrf_token()
+        return t, [_cookie(CSRF, t, 86400, http_only=False)]
+    return t, []
+
+
+def _sha256(x):
+    return hashlib.sha256(x.encode("utf-8")).hexdigest()
+
+
+def mail_ready():
+    return bool(os.environ.get("SMTP_HOST") and os.environ.get("MAIL_FROM"))
+
+
+def send_mail(to, subject, text):
+    """Sends only when SMTP_* env vars exist; returns True when handed to a server."""
+    if not mail_ready():
+        return False
+    try:
+        import smtplib
+        from email.message import EmailMessage
+        m = EmailMessage()
+        m["From"] = os.environ["MAIL_FROM"]
+        m["To"] = to
+        m["Subject"] = subject
+        m.set_content(text)
+        host = os.environ["SMTP_HOST"]
+        port = int(os.environ.get("SMTP_PORT", "587"))
+        with smtplib.SMTP(host, port, timeout=20) as sm:
+            sm.starttls()
+            user = os.environ.get("SMTP_USER")
+            if user:
+                sm.login(user, os.environ.get("SMTP_PASS", ""))
+            sm.send_message(m)
+        return True
+    except Exception as e:
+        print("mail error", type(e).__name__, str(e)[:120], flush=True)
+        return False
+
+
+def forgot_card(tok=None, msg=""):
+    note = ""
+    if msg:
+        note = '<div class="card" style="border-color:#238636;background:#0f2417">' + msg + "</div>"
+    return note + """
+<div class="card">
+  <h2>نسيت الباسورد</h2>
+  <p class="muted">اكتب إيميلك وهنجهزلك لينك تعيين باسورد جديد صالح 90 دقيقة.</p>
+  <form method="POST" action="/auth/forgot">
+    <input type="hidden" name="_csrf" value="__T__">
+    <input name="email" type="email" placeholder="الإيميل" autocomplete="email" required>
+    <button class="btn blue" style="margin-top:10px">جهّز اللينك</button>
+  </form>
+  <p class="muted" style="margin-top:10px"><a href="/">رجوع للدخول</a></p>
+</div>
+""".replace("__T__", tok or csrf_token())
+
+
+def reset_card(tok_val, csrf, err=""):
+    note = ""
+    if err:
+        note = '<div class="card" style="border-color:#9e6a03;background:#2d2100"><b>' + html.escape(err) + "</b></div>"
+    return note + """
+<div class="card">
+  <h2>باسورد جديد</h2>
+  <p class="muted">اكتب باسورد جديد 8 حروف على الأقل.</p>
+  <form method="POST" action="/auth/reset">
+    <input type="hidden" name="_csrf" value="__T__">
+    <input type="hidden" name="t" value="__K__">
+    <input name="password" type="password" placeholder="الباسورد الجديد" autocomplete="new-password" required>
+    <button class="btn blue" style="margin-top:10px">احفظ</button>
+  </form>
+</div>
+""".replace("__T__", csrf).replace("__K__", html.escape(tok_val))
+
+
 def pw_auth_card(err="", msg="", tok=None):
     if not PW_AUTH:
         return ""
@@ -890,6 +1038,7 @@ def pw_auth_card(err="", msg="", tok=None):
         <input name="password" type="password" placeholder="الباسورد" autocomplete="current-password" required style="margin-top:8px">
         <button class="btn blue" style="margin-top:8px">دخول</button>
       </form>
+      <p class="muted" style="margin:8px 0 0"><a href="/auth/forgot">نسيت الباسورد؟</a></p>
     </div>
     <div>
       <h3>حساب جديد</h3>
@@ -1014,7 +1163,7 @@ def _handle(h, method, path, raw):
                 _respond(h, 400, page("دخول", '<div class="card" style="border-color:#9e6a03;background:#2d2100"><b>اكتب اسم، وإيميل صحيح، وباسورد 8 حروف على الأقل.</b></div><p><a class="btn" href="/">رجوع</a></p>'))
                 return True
             if q1("SELECT id FROM users WHERE lower(email)=%s", (email,)):
-                _respond(h, 400, page("دخول", '<div class="card" style="border-color:#9e6a03;background:#2d2100"><b>فيه حساب بالإيميل ده بالفعل. سجّل دخول بدل ما تعمل حساب جديد.</b></div><p><a class="btn" href="/">رجوع</a></p>'))
+                _respond(h, 400, page("دخول", '<div class="card" style="border-color:#9e6a03;background:#2d2100"><b>الإيميل ده مسجل عندنا بالفعل. لو سجلت بجوجل: دخل بجوجل وبعدين حط باسورد من لوحتك (نفس الحساب، مش حساب جديد). لو عندك باسورد: سجّل دخول.</b></div><p><a class="btn" href="/">رجوع</a></p>'))
                 return True
             try:
                 row = q1("INSERT INTO users (email,name,password_hash,plan,last_seen_at) VALUES (%s,%s,%s,'free',now()) RETURNING id",
@@ -1044,6 +1193,123 @@ def _handle(h, method, path, raw):
         _respond(h, 303, "", headers={"Location": "/app"},
                  set_cookies=[_cookie(COOKIE, make_session(row[0]), SESSION_DAYS * 86400),
                               _cookie(CSRF, tok_now, 86400, http_only=False)])
+        return True
+
+    if method == "GET" and path in ("/auth/forgot", "/auth/reset"):
+        if not PW_AUTH:
+            _respond(h, 404, "not found", "text/plain; charset=utf-8")
+            return True
+        t, sc = _tok_for(h)
+        if path == "/auth/forgot":
+            _respond(h, 200, page("استرجاع الباسورد", forgot_card(tok=t)), set_cookies=sc)
+            return True
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(getattr(h, "path", "") or "").query)
+        tval = (qs.get("t") or [""])[0].strip()
+        ok = False
+        if len(tval) >= 20:
+            try:
+                ok = bool(q1("SELECT user_id FROM pw_resets WHERE token_hash=%s AND used_at IS NULL AND expires_at > now()", (_sha256(tval),)))
+            except Exception:
+                ok = False
+        if not ok:
+            _respond(h, 400, page("لينك مش صالح", '<div class="card"><h2>اللينك مش صالح أو انتهت صلاحيته</h2>'
+                                  '<p class="muted">اطلب لينك جديد من صفحة استرجاع الباسورد.</p>'
+                                  '<p><a class="btn blue" href="/auth/forgot">لينك جديد</a></p></div>'))
+            return True
+        _respond(h, 200, page("باسورد جديد", reset_card(tval, t)), set_cookies=sc)
+        return True
+
+    if method == "POST" and path == "/auth/forgot":
+        if not PW_AUTH:
+            _respond(h, 404, "not found", "text/plain; charset=utf-8")
+            return True
+        ip = (h.client_address[0] if h.client_address else "?")
+        t, sc = _tok_for(h)
+        if not _csrf_ok(h, form, js):
+            _respond(h, 400, page("استرجاع الباسورد", forgot_card(tok=t, msg="الجلسة قديمة، جرب تاني.")), set_cookies=sc)
+            return True
+        if not rate_ok("forgot:" + ip, 6, 3600):
+            _respond(h, 429, page("استرجاع الباسورد", forgot_card(tok=t, msg="محاولات كتير. جرب بعد ساعة.")), set_cookies=sc)
+            return True
+        email = (form.get("email") or "").strip().lower()[:120]
+        done = '<b>لو الإيميل ده مسجل عندنا، اللينك اتجهز.</b><br><span class="muted">لو مفيش لينك وصلك، كلّم الدعم على تليجرام وابعت الإيميل.</span>'
+        if _email_ok(email):
+            try:
+                row = q1("SELECT id FROM users WHERE lower(email)=%s", (email,))
+                if row:
+                    raw_tok = binascii.hexlify(os.urandom(24)).decode()
+                    q("INSERT INTO pw_resets (token_hash,user_id,expires_at,token_raw) VALUES (%s,%s,now()+interval '90 minutes',%s)",
+                      (_sha256(raw_tok), row[0], raw_tok))
+                    link = PUBLIC + "/auth/reset?t=" + raw_tok
+                    send_mail(email, "استرجاع باسورد رفيق", "لينك تعيين باسورد جديد (صالح 90 دقيقة):\n" + link)
+                    audit(email, "reset_request", "", {"ip": ip})
+            except Exception as e:
+                print("forgot error", type(e).__name__, str(e)[:120], flush=True)
+        _respond(h, 200, page("استرجاع الباسورد", forgot_card(tok=t, msg=done)), set_cookies=sc)
+        return True
+
+    if method == "POST" and path == "/auth/reset":
+        if not PW_AUTH:
+            _respond(h, 404, "not found", "text/plain; charset=utf-8")
+            return True
+        ip = (h.client_address[0] if h.client_address else "?")
+        t, sc = _tok_for(h)
+        tval = (form.get("t") or js.get("t") or "").strip()
+        new = form.get("password") or js.get("password") or ""
+        if not _csrf_ok(h, form, js):
+            _respond(h, 400, page("باسورد جديد", reset_card(tval, t, err="الجلسة قديمة، جرب تاني.")), set_cookies=sc)
+            return True
+        if not rate_ok("reset:" + ip, 10, 3600):
+            _respond(h, 429, page("باسورد جديد", reset_card(tval, t, err="محاولات كتير. جرب بعد ساعة.")), set_cookies=sc)
+            return True
+        if len(new) < 8 or len(new) > 200:
+            _respond(h, 400, page("باسورد جديد", reset_card(tval, t, err="الباسورد لازم 8 حروف على الأقل.")), set_cookies=sc)
+            return True
+        row = None
+        if len(tval) >= 20:
+            try:
+                row = q1("SELECT user_id FROM pw_resets WHERE token_hash=%s AND used_at IS NULL AND expires_at > now()", (_sha256(tval),))
+            except Exception:
+                row = None
+        if not row:
+            _respond(h, 400, page("لينك مش صالح", '<div class="card"><h2>اللينك مش صالح أو انتهت صلاحيته</h2><p><a class="btn blue" href="/auth/forgot">اطلب لينك جديد</a></p></div>'))
+            return True
+        uid = row[0]
+        q("UPDATE users SET password_hash=%s, session_ver=session_ver+1 WHERE id=%s", (hash_pw(new), uid))
+        q("UPDATE pw_resets SET used_at=now() WHERE user_id=%s AND used_at IS NULL", (uid,))
+        audit(str(uid), "password_reset", "", {"ip": ip})
+        _respond(h, 200, page("تم", '<div class="card" style="border-color:#238636;background:#0f2417"><h2>تم تغيير الباسورد</h2>'
+                              '<p class="muted">كل الجلسات القديمة اتقفلت. دخل بالباسورد الجديد.</p>'
+                              '<p><a class="btn blue" href="/">دخول</a></p></div>'))
+        return True
+
+    if method == "POST" and path == "/app/password":
+        if not PW_AUTH:
+            _respond(h, 404, "not found", "text/plain; charset=utf-8")
+            return True
+        if not u:
+            _respond(h, 303, "", headers={"Location": "/"})
+            return True
+        ip = (h.client_address[0] if h.client_address else "?")
+        t = cookies(h).get(CSRF) or csrf_token()
+        if not _csrf_ok(h, form, js):
+            _respond(h, 200, dash(u, err="الجلسة قديمة، حاول تاني.", tok=t))
+            return True
+        new = form.get("new") or js.get("new") or ""
+        cur = form.get("current") or js.get("current") or ""
+        if len(new) < 8 or len(new) > 200:
+            _respond(h, 200, dash(u, err="الباسورد الجديد لازم 8 حروف على الأقل.", tok=t))
+            return True
+        if u.get("has_pw"):
+            row = q1("SELECT password_hash FROM users WHERE id=%s", (u["id"],))
+            if not row or not check_pw(cur, row[0]):
+                _respond(h, 200, dash(u, err="الباسورد الحالي غلط.", tok=t))
+                return True
+        q("UPDATE users SET password_hash=%s WHERE id=%s", (hash_pw(new), u["id"]))
+        audit(u["email"], "password_change" if u.get("has_pw") else "password_set", "", {"ip": ip})
+        u2 = dict(u)
+        u2["has_pw"] = True
+        _respond(h, 200, dash(u2, msg="تم. تقدر تدخل بالإيميل والباسورد دلوقتي.", tok=t))
         return True
 
     if path == "/auth/google/callback" and method == "GET":
