@@ -163,6 +163,7 @@ def store_del(key):
         return False
 
 MEM_MAX = 8
+DAILY_HOUR = int(os.environ.get("DAILY_HOUR") or 21)
 
 def mem_key(code, chat_id):
     return "rafeeq:mem:" + str(code) + ":" + str(chat_id)
@@ -187,6 +188,7 @@ def mem_add(code, chat_id, user_name, asked, answer):
     last.append([time.strftime("%m-%d %H:%M"), (asked or "")[:180], (answer or "")[:220]])
     m["last"] = last[-MEM_MAX:]
     store_set(mem_key(code, chat_id), json.dumps(m, ensure_ascii=False))
+    bump_day(code)
     print("mem add", code, chat_id, "n=" + str(m["n"]), flush=True)
     return m
 
@@ -233,7 +235,47 @@ def parse_when(raw):
     m = re.match(r"^(\d{1,2})\s*(ساعة|ساعات|س|h|hr)\b\s*(.*)$", t)
     if m:
         return time.time() + int(m.group(1)) * 3600, m.group(3)
+    WORD_NUM = {"نص": 0.5, "نصف": 0.5, "تلات": 3, "ثلاث": 3, "ثلاثة": 3, "اربع": 4, "أربع": 4,
+                "اربعة": 4, "خمس": 5, "خمسة": 5, "ست": 6, "ستة": 6, "سبع": 7, "سبعة": 7,
+                "تمان": 8, "تمانية": 8, "تسع": 9, "تسعة": 9, "عشر": 10, "عشرة": 10}
+    m = re.match(r"^(ساعتين|ساعتان)\b\s*(.*)$", t)
+    if m:
+        return time.time() + 2 * 3600, m.group(2)
+    m = re.match(r"^(دقيقتين|دقيقتان)\b\s*(.*)$", t)
+    if m:
+        return time.time() + 2 * 60, m.group(2)
+    m = re.match(r"^(يومين|يومان)\b\s*(.*)$", t)
+    if m:
+        return time.time() + 2 * 86400, m.group(2)
+    m = re.match(r"^(" + "|".join(WORD_NUM.keys()) + r")\s*(ساعة|ساعات|ساعه|دقيقة|دقايق|دقائق|يوم|ايام|أيام|اسبوع|أسابيع|شهر|شهور)\s*(.*)$", t)
+    if m:
+        n = WORD_NUM[m.group(1)]
+        unit = m.group(2)
+        if "ساع" in unit:
+            secs = n * 3600
+        elif "دق" in unit:
+            secs = n * 60
+        elif "يوم" in unit or "ايام" in unit or "أيام" in unit:
+            secs = n * 86400
+        elif "سبوع" in unit or "سابيع" in unit:
+            secs = n * 7 * 86400
+        else:
+            secs = n * 30 * 86400
+        return time.time() + secs, m.group(3)
     now = _cairo_now()
+    m = re.match(r"^(بكرة|بكره|غدا|غداً)\s*(.*)$", t)
+    if m and not re.match(r"^\s*(?:الساعة\s*)?\d", m.group(2)):
+        rest = m.group(2)
+        hh = 21 if any(w in rest for w in ("بالليل", "مساء", "العشاء")) else 9
+        when = (now + datetime.timedelta(days=1)).replace(hour=hh, minute=0, second=0, microsecond=0)
+        return when.timestamp(), rest
+    m = re.match(r"^(الصبح|الصباح|بالليل|بالعصر|العصر)\s*(.*)$", t)
+    if m:
+        hh = 9 if "صبح" in m.group(1) else (17 if "عصر" in m.group(1) else 21)
+        when = now.replace(hour=hh, minute=0, second=0, microsecond=0)
+        if when.timestamp() <= time.time() + 30:
+            when = when + datetime.timedelta(days=1)
+        return when.timestamp(), m.group(2)
     m = re.match(r"^(بكرة|غدا|غداً)\s*(?:الساعة\s*)?(\d{1,2})(?::(\d{2}))?\s*(.*)$", t)
     if m:
         hh, mm = int(m.group(2)), int(m.group(3) or 0)
@@ -641,6 +683,186 @@ def ask_gemini_media(system, question, mime, data):
         except Exception as e:
             print("media", model, type(e).__name__, flush=True)
     return None
+
+# ================= ملخص المحادثة واستخراج المهام =================
+SUMMARY_SYS = """انت بتلخص محادثة بين مستخدم وبوت مساعد. رجّع JSON بس من غير أي كلام تاني:
+{"summary":"ملخص ٣-٥ سطور بالعامية المصرية: اتناقشنا في إيه ووصلنا لإيه",
+ "tasks":[{"task":"المهمة المطلوبة","when":"التوقيت لو مذكور بالحرف","who":"مين المسؤول"}]}
+لو مفيش مهام واضحة، خلي tasks فاضية []. ممنوع تألف مهمة أو توقيت مش موجود في المحادثة."""
+
+
+def _json_obj(text):
+    t = (text or "").strip()
+    t = re.sub(r"```(?:json)?", "", t).strip()
+    i, j = t.find("{"), t.rfind("}")
+    if 0 <= i < j:
+        try:
+            got = json.loads(t[i:j + 1])
+            if isinstance(got, dict):
+                return got
+        except Exception:
+            pass
+    return None
+
+
+def chat_transcript(code, chat_id, limit=10):
+    m = mem_get(code, chat_id)
+    rows = m.get("last") or []
+    lines = []
+    for row in rows[-limit:]:
+        try:
+            t, asked, answer = row[0], row[1], row[2]
+        except Exception:
+            continue
+        lines.append("[" + str(t) + "] المستخدم: " + str(asked)[:220])
+        lines.append("أنا: " + str(answer)[:260])
+    return "\n".join(lines)
+
+
+def tasks_key(chat_id):
+    return "rafeeq:tasks:" + str(chat_id)
+
+
+def summarize_chat(chat_id, code, session, want_voice):
+    tr = chat_transcript(code, chat_id)
+    if len(tr) < 40:
+        send_reply(chat_id, "لسه المحادثة قصيرة، مفيش حاجة ألخصها. اتكلم شوية وبعدين قولي /ملخص.", code, session, want_voice)
+        return
+    got = _json_obj(ask_once(SUMMARY_SYS, "المحادثة:\n" + tr, 0.2, 800))
+    if not got:
+        send_reply(chat_id, "معلش، مقدرتش ألخص دلوقتي. جرب تاني بعد شوية.", code, session, want_voice)
+        return
+    summary = str(got.get("summary") or "").strip()
+    tasks = [t for t in (got.get("tasks") or [])
+             if isinstance(t, dict) and str(t.get("task") or "").strip()]
+    out = ["📝 الملخص", summary or "(مفيش ملخص واضح)"]
+    if tasks:
+        out.append("")
+        out.append("✅ المهام")
+        for t in tasks[:8]:
+            line = "• " + str(t.get("task")).strip()[:120]
+            if t.get("when"):
+                line += " — " + str(t.get("when"))[:40]
+            if t.get("who"):
+                line += " (" + str(t.get("who"))[:20] + ")"
+            out.append(line)
+        out.append("")
+        out.append("لو عايز أحولها تذكيرات قولي: ذكّرني بالمهام")
+    try:
+        store_set(tasks_key(chat_id), json.dumps(tasks[:8], ensure_ascii=False))
+    except Exception:
+        pass
+    print("summary", code, "tasks=" + str(len(tasks)), flush=True)
+    send_reply(chat_id, "\n".join(out), code, session, want_voice)
+
+
+def tasks_to_reminders(chat_id, code, session, want_voice):
+    raw = store_get(tasks_key(chat_id))
+    try:
+        tasks = json.loads(raw) if raw else []
+    except Exception:
+        tasks = []
+    if not isinstance(tasks, list) or not tasks:
+        send_reply(chat_id, "مفيش مهام محفوظة. اكتب /ملخص الأول وأنا أستخرج المهام.", code, session, want_voice)
+        return
+    added, skipped = [], []
+    for t in tasks:
+        when_txt = str(t.get("when") or "").strip()
+        w = None
+        if when_txt:
+            w, _rest = parse_when(when_txt)
+        if w:
+            rem_add(chat_id, w, str(t.get("task"))[:200])
+            added.append(datetime.datetime.fromtimestamp(w, CAIRO_TZ).strftime("%m-%d %H:%M")
+                         + " — " + str(t.get("task"))[:60])
+        else:
+            skipped.append(str(t.get("task"))[:60])
+    lines = []
+    if added:
+        lines.append("ظبطتلك " + str(len(added)) + " تذكير:")
+        lines.extend(["• " + a for a in added[:8]])
+    if skipped:
+        lines.append("")
+        lines.append("دول ملقيتلهمش وقت في الكلام، قولي الوقت وأنا أضيفهم:")
+        lines.extend(["• " + s for s in skipped[:6]])
+    if not lines:
+        lines.append("مفيش حاجة اتضافت.")
+    print("tasks to reminders", code, "added=" + str(len(added)) + " skipped=" + str(len(skipped)), flush=True)
+    send_reply(chat_id, "\n".join(lines), code, session, want_voice)
+
+
+# ================= التقرير اليومي للمالك =================
+def stats_key():
+    return "rafeeq:stats:" + _cairo_now().strftime("%Y-%m-%d")
+
+
+def bump_day(code):
+    """عدّاد رسايل اليوم لكل نشاط — للتقرير اليومي."""
+    try:
+        raw = store_get(stats_key())
+        d = json.loads(raw) if raw else {}
+        if not isinstance(d, dict):
+            d = {}
+        d[str(code)] = int(d.get(str(code)) or 0) + 1
+        store_set(stats_key(), json.dumps(d, ensure_ascii=False))
+    except Exception as e:
+        print("stats error", type(e).__name__, flush=True)
+
+
+def daily_report():
+    d = {}
+    try:
+        raw = store_get(stats_key())
+        d = json.loads(raw) if raw else {}
+    except Exception:
+        d = {}
+    if not isinstance(d, dict):
+        d = {}
+    now = _cairo_now()
+    lines = ["📊 تقرير " + now.strftime("%d/%m/%Y"), ""]
+    if d:
+        total = sum(int(v or 0) for v in d.values())
+        lines.append("الرسايل النهاردة: " + str(total))
+        for code, n in sorted(d.items(), key=lambda kv: -int(kv[1] or 0))[:8]:
+            c = get_client(code)
+            lines.append("• " + (c["name"] if c else str(code)) + ": " + str(n))
+    else:
+        lines.append("مفيش رسايل النهاردة.")
+    pend = pending_clients()
+    lines.append("")
+    lines.append("أنشطة مستنية موافقتك: " + (str(len(pend)) if pend else "مفيش"))
+    items = [x for x in rem_all() if not x.get("done")]
+    if items:
+        nxt = sorted(items, key=lambda x: x.get("at") or 0)[:3]
+        parts = []
+        for x in nxt:
+            try:
+                when = datetime.datetime.fromtimestamp(x.get("at") or 0, CAIRO_TZ).strftime("%m-%d %H:%M")
+            except Exception:
+                when = "?"
+            parts.append(when + " " + str(x.get("text"))[:30])
+        lines.append("تذكيرات جاية: " + " | ".join(parts))
+    lines.append("الحالة: التخزين " + ("شغال" if store_ready() else "مش شغال")
+                 + " · وضع التطوير " + ("مفتوح" if devmode else "مقفول"))
+    return "\n".join(lines)
+
+
+def daily_loop():
+    """تقرير يومي للمالك الساعة ٩ بالليل بتوقيت القاهرة، مرة واحدة في اليوم."""
+    while True:
+        try:
+            now = _cairo_now()
+            key = "rafeeq:daily:" + now.strftime("%Y-%m-%d")
+            if now.hour >= DAILY_HOUR and not store_get(key):
+                rep = daily_report()
+                for oid in sorted(OWNER_IDS):
+                    send(oid, rep)
+                store_set(key, "1")
+                print("daily report sent", flush=True)
+        except Exception as e:
+            print("daily loop error", type(e).__name__, flush=True)
+        time.sleep(600)
+
 
 # ================= Word: قراءة وتعديل =================
 DOCX_MAX_BYTES = 600 * 1024
@@ -2005,6 +2227,8 @@ def owner_help():
             "الملفات: اطلب \"اعملي ميزانية إكسل\" أو \"عرض سعر PDF\" وأنا أجهزه وأبعته ملف.\n"
             "شيت جاهز: ابعته xlsx أو csv وقولي التعديل (ضيف عمود، رتّب، امسح صف) وأبعتهولك معدّل.\n"
             "ملف Word: ابعته docx وقولي التعديل (غيّر نص، ضيف فقرة، امسح فقرة) وأبعتهولك.\n"
+            "/ملخص — ملخص المحادثة والمهام، وبعدها «ذكّرني بالمهام» يحولها تذكيرات.\n"
+            "تقرير يومي بيوصلك الساعة ٩ بالليل (غيّرها بمتغير DAILY_HOUR).\n"
             "حساب وعملات وتواريخ وترجمة: «احسب 12*7»، «٢٠٠ دولار بكام جنيه»، «بعد ٤٥ يوم يبقى كام»، «ترجم ...».\n"
             "صور وPDF: ابعتها وأنا أقراها وأطلعلك اللي فيها.")
 
@@ -2597,6 +2821,20 @@ def handle(msg):
             docx_edit(ddoc, dname, text, dcode, str(chat_id), dvoice, chat_id)
             return
 
+    lowcmd = text.strip().lower()
+    if (lowcmd.startswith("/ملخص") or lowcmd.startswith("/summary")
+            or lowcmd.startswith("لخص المحادثة") or lowcmd.startswith("ملخص المحادثة")):
+        mcode0, _msys = resolve_ctx(chat_id, owner)
+        if mcode0:
+            summarize_chat(chat_id, mcode0, str(chat_id), voice_on() or wants_voice(text))
+        return
+    if (lowcmd.startswith("ذكّرني بالمهام") or lowcmd.startswith("ذكرني بالمهام")
+            or lowcmd.startswith("/مهامي")):
+        mcode0, _msys = resolve_ctx(chat_id, owner)
+        if mcode0:
+            tasks_to_reminders(chat_id, mcode0, str(chat_id), voice_on() or wants_voice(text))
+        return
+
     if text.startswith("/start"):
         payload = text[6:].strip()
         if owner:
@@ -3024,4 +3262,6 @@ if __name__ == "__main__":
     threading.Thread(target=setup_profile, daemon=True).start()
     threading.Thread(target=poll, daemon=True).start()
     threading.Thread(target=rem_loop, daemon=True).start()
+    threading.Thread(target=daily_loop, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), H).serve_forever()
+
