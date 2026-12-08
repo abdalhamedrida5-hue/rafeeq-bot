@@ -612,7 +612,8 @@ def ask_gemini(key, system, text):
                 _fr = (data["candidates"][0].get("finishReason") or "")
                 if _fr and _fr != "STOP":
                     print("gemini finish", model, _fr, flush=True)
-                reply = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                _parts = data["candidates"][0]["content"].get("parts") or []
+                reply = "".join((p.get("text") or "") for p in _parts).strip()
                 if len(reply) < 2:
                     print("gemini", model, "empty reply", flush=True)
                     reply = None
