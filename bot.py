@@ -77,7 +77,7 @@ RULES = """## قواعد الكلام
 - انت بتتكلم باسم {name} بس. لو حد سأل عن نشاط أو منتج تاني مش بتاع {name}، قول إن ده مش من شغلنا هنا ومتجاوبش عنه.
 - الحاجات اللي محتاجة {owner} بنفسه (اشتراك، مشكلة في الدفع، شكوى، طلب مخصوص، سؤال مش عارفه): اكتب في آخر ردك سطر لوحده فيه [[ESC]] وقول للعميل إنك هتبلغ {owner} وهو هيرد عليه."""
 
-def customer_system(c):
+def customer_system(c, mem=""):
     return (
         'انت "رفيق"، مساعد ' + c["owner_name"] + " في " + c["name"] + ".\n"
         + "بتتكلم مع عملاء " + c["name"] + " بالعامية المصرية.\n"
@@ -85,6 +85,7 @@ def customer_system(c):
         + "## معلومات " + c["name"] + " (دي بس اللي تعرفها، ممنوع تزيد عليها)\n"
         + c["facts"] + "\n\n"
         + RULES.replace("{owner}", c["owner_name"]).replace("{name}", c["name"])
+        + (mem or "")
     )
 
 
@@ -159,6 +160,67 @@ def store_del(key):
             return True
     except Exception as e:
         print("store del error", type(e).__name__, flush=True)
+        return False
+
+MEM_MAX = 8
+
+def mem_key(code, chat_id):
+    return "rafeeq:mem:" + str(code) + ":" + str(chat_id)
+
+def mem_get(code, chat_id):
+    raw = store_get(mem_key(code, chat_id))
+    if not raw:
+        return {}
+    try:
+        got = json.loads(raw)
+        return got if isinstance(got, dict) else {}
+    except Exception:
+        return {}
+
+def mem_add(code, chat_id, user_name, asked, answer):
+    """Remember one exchange with this customer so the next visit has context."""
+    m = mem_get(code, chat_id)
+    if user_name:
+        m["name"] = user_name
+    m["n"] = int(m.get("n") or 0) + 1
+    last = m.get("last") or []
+    last.append([time.strftime("%m-%d %H:%M"), (asked or "")[:180], (answer or "")[:220]])
+    m["last"] = last[-MEM_MAX:]
+    store_set(mem_key(code, chat_id), json.dumps(m, ensure_ascii=False))
+    print("mem add", code, chat_id, "n=" + str(m["n"]), flush=True)
+    return m
+
+def mem_block(code, chat_id):
+    """Compact memory for the system prompt."""
+    m = mem_get(code, chat_id)
+    if not m:
+        return ""
+    lines = ["\n\n## حاجات فاكرها عن العميل ده من كلام سابق"]
+    if m.get("name"):
+        lines.append("- اسمه: " + str(m["name"]))
+    if m.get("n"):
+        lines.append("- كلمك " + str(m["n"]) + " مرة قبل كده")
+    for row in (m.get("last") or [])[-5:]:
+        try:
+            ts, q, a = row
+        except Exception:
+            continue
+        lines.append("- " + str(ts) + " سأل: " + str(q) + " | رديت: " + str(a)[:120])
+    lines.append("استخدم ده لو يفيد، ومتقولش للعميل إنك بتقرا من ذاكرة.")
+    return "\n".join(lines)
+
+def deploy_hook():
+    """Ask Render to rebuild the service after the bot publishes to main."""
+    url = (os.environ.get("RENDER_DEPLOY_HOOK") or "").strip()
+    if not url:
+        return False
+    try:
+        req = urllib.request.Request(url, data=b"", method="POST")
+        with urllib.request.urlopen(req, timeout=20) as r:
+            print("deploy hook", r.status, flush=True)
+        return True
+    except Exception as e:
+        print("deploy hook error", type(e).__name__, flush=True)
         return False
 
 def is_approved(c):
@@ -1208,8 +1270,11 @@ def handle_deploy(chat_id, text):
         except Exception:
             pass
     print("dev published", rep["tag"], rep["sha"], flush=True)
+    hooked = deploy_hook()
     send(chat_id, "اتنشر ✅ (" + rep["sha"] + ")\nنسخة احتياطية: " + rep["tag"]
-                  + "\nالسيرفر بيعيد التشغيل دلوقتي، استنى دقيقة وجرب.\nلو حصلت مشكلة: dev rollback")
+                  + ("\nالسيرفر بيعيد التشغيل دلوقتي، استنى دقيقة وجرب." if hooked else
+                     "\nالملفات اتحدثت على main، بس إعادة تشغيل السيرفر محتاجة مني — هعملها حالًا.")
+                  + "\nلو حصلت مشكلة: dev rollback")
 
 def handle(msg):
     chat_id = msg["chat"]["id"]
@@ -1273,12 +1338,14 @@ def handle(msg):
                     send(chat_id, PENDING_MSG)
                     print("pending client media", mcode, flush=True)
                     return
-                msystem = customer_system(mclient)
+                msystem = customer_system(mclient, mem_block(mcode, chat_id))
             reply = ask_gemini_media(msystem, caption, mmime, blob)
             if reply is None:
                 send(chat_id, "معلش، مقدرتش أقرا الملف ده. جرب تبعته أوضح أو بصيغة تانية.")
                 return
             print("out", uid, mcode, "media", reply[:140].replace("\n", " "), flush=True)
+            if mcode != "owner":
+                mem_add(mcode, chat_id, user.get("first_name"), caption or "[صورة/ملف]", reply)
             send_reply(chat_id, reply, mcode, str(chat_id), voice_on() or wants_voice(caption))
             return
         send(chat_id, "ابعتلي نص أو فويس أو صورة أو PDF يا صاحبي.")
@@ -1467,11 +1534,12 @@ def handle(msg):
                 return
 
     if owner and str(chat_id) not in bindings:
-        reply = ask_gemini(("owner", str(chat_id)), SYSTEM_OWNER, text)
+        reply = ask_gemini(("owner", str(chat_id)), SYSTEM_OWNER + mem_block("owner", chat_id), text)
         if reply is None:
             send(chat_id, "معلش، حصلت مشكلة عندي دلوقتي. جرب تاني بعد شوية.")
             return
         print("out", uid, "owner", reply[:160].replace("\n", " "), flush=True)
+        mem_add("owner", chat_id, user.get("first_name"), text, reply)
         send_reply(chat_id, reply, "owner", str(chat_id), voice_on() or wants_voice(text))
         return
 
@@ -1480,7 +1548,7 @@ def handle(msg):
         send(chat_id, PENDING_MSG)
         print("pending client", code, "skipped", flush=True)
         return
-    reply = ask_gemini((code, str(chat_id)), customer_system(client), text)
+    reply = ask_gemini((code, str(chat_id)), customer_system(client, mem_block(code, chat_id)), text)
     if reply is None:
         send(chat_id, "معلش، حصلت مشكلة عندي دلوقتي. جرب تاني بعد شوية.")
         return
@@ -1489,6 +1557,7 @@ def handle(msg):
     if not reply:
         reply = "معلش، مش متأكد من الإجابة. هبلغ " + client["owner_name"] + " يرد عليك."
     print("out", uid, code, "esc" if handoff else "noesc", reply[:160].replace("\n", " "), flush=True)
+    mem_add(code, chat_id, user.get("first_name"), text, reply)
     send_reply(chat_id, reply, code, str(chat_id), voice_on() or wants_voice(text))
     if handoff:
         targets = [client.get("escalate_to")] if client.get("escalate_to") else []
