@@ -74,6 +74,13 @@ RULES = """## وضع التطوير
 - الملفات المسموحة: bot.py و gen_files.py بس. ممنوع تلمس المفاتيح أو متغيرات البيئة أو الإعدادات، وممنوع تحذف أي ملف أو دالة موجودة.
 - أصغر تعديل يحقق الطلب: أقصى ٦ تعديلات وأقل من ١٢٠ سطر متغير.
 
+### قبل ما تكتب التعديل
+- دوّر على الكود اللي هتعدله في الملفات فوق، وخد نص find بالحرف من الكود الموجود (مش من دماغك).
+- اقرأ الدالة كلها الأول، وشوف مين بينادي عليها، عشان ماتكسرش حاجة شغالة.
+- غيّر أقل حاجة تحقق الطلب: ماتلمسش دالة تانية ولا تغيّر سلوك مش مطلوب.
+- ماتشيلش تحقق أو حماية موجودة (زي فحص المالك أو الفاليديشن) إلا لو الطلب ده بالظبط.
+- لو الطلب غامض أو محتاج ملف جديد أو مكتبة جديدة، متخمنش: رجّع edits فاضية واكتب في summary إنه محتاج توضيح أو تنفيذ يدوي.
+
 ### ستايل الكود (مهم)
 - بايثون نضيف ومقروء: أسماء واضحة، دالة واحدة لكل مهمة، مفيش تكرار ولا كود ميت.
 - سطرين مسافة قبل كل دالة، تعليقات قصيرة بالإنجليزي لما الكود مش واضح لوحده بس.
@@ -246,7 +253,9 @@ def diff_text(edits, limit=2600):
 def describe(result):
     """Egyptian-Arabic summary of a staged change."""
     tests = result.get("tests") or {}
-    lines = ["**التعديل جاهز للتجربة — لسه مش منشور**", "", result.get("summary") or ""]
+    head = ("**التعديل جاهز للنشر — لسه مش منشور**" if result.get("ready")
+            else "**التعديل مش جاهز للنشر**")
+    lines = [head, "", result.get("summary") or ""]
     if result.get("risk"):
         lines.append("⚠️ " + result["risk"])
     lines.append("")
@@ -257,6 +266,11 @@ def describe(result):
     checks.append("تحميل البوت " + ("✅" if tests.get("import") else "❌"))
     checks.append("اختبار التعديل " + ("✅" if tests.get("unit") else "❌"))
     lines.append("الاختبارات: " + " · ".join(checks))
+    if int(result.get("attempts") or 1) > 1:
+        if result.get("ready"):
+            lines.append("ظبط من المحاولة " + str(result.get("attempts")))
+        else:
+            lines.append("جربت " + str(result.get("attempts")) + " مرات ولسه فيه مشكلة")
     if result.get("review"):
         lines.append("مراجعة: " + result["review"])
     if tests.get("error"):
@@ -352,7 +366,10 @@ def stage(request, files, base_dir, gen, review, gh, day_key):
     """Prepare, test and review a change; stage it on a branch when a token exists."""
     prompt = "## الكود الحالي\n\n" + source_context(files) + "\n\n## الطلب\n" + request
     note = ""
-    for attempt in range(2):
+    attempts = 0
+    tests = {"compile": False, "import": False, "smoke": False, "unit": False, "error": "no-attempt"}
+    for attempt in range(3):
+        attempts = attempt + 1
         spec = gen(EDIT_SCHEMA, RULES, prompt + note)
         if not isinstance(spec, dict):
             raise DevError("no-spec")
@@ -362,16 +379,24 @@ def stage(request, files, base_dir, gen, review, gh, day_key):
             raise DevError("needs-manual:" + (summary or "الطلب محتاج تنفيذ يدوي"))
         try:
             new_files, stats = apply_edits(files, edits)
-            break
         except DevError as e:
             msg = str(e)
-            if attempt == 0 and (msg.startswith("find-not-unique") or msg.startswith("find-too-short")):
+            if attempt < 2 and (msg.startswith("find-not-unique") or msg.startswith("find-too-short")):
                 note = ("\n\n## تصحيح المحاولة السابقة\n"
                         "المحاولة دي اترفضت (" + msg + "). نص find لازم يطابق مرة واحدة بس في الملف. "
                         "خد سطرين أو تلاتة حوالين المكان عشان يبقى فريد، وارجع JSON كامل من جديد.")
                 continue
             raise
-    tests = test_files(new_files, base_dir, spec.get("test") or "")
+        tests = test_files(new_files, base_dir, spec.get("test") or "")
+        if passed(tests):
+            break
+        if attempt < 2:
+            note = ("\n\n## المحاولة السابقة فشلت في الاختبار\n"
+                    "الخطأ: " + str(tests.get("error") or "الاختبار رجع فشل")[:400] + "\n"
+                    "صلّح السبب وارجع JSON كامل لنفس الطلب: لو الغلط في الكود صلّح الكود، "
+                    "ولو الغلط في الاختبار نفسه اكتب اختبار أصح. ماتغيّرش أي حاجة تانية.")
+            continue
+        break
     result = {
         "id": "dev-" + time.strftime("%Y%m%d-%H%M%S"),
         "request": request[:500],
@@ -386,6 +411,7 @@ def stage(request, files, base_dir, gen, review, gh, day_key):
         "staged": False,
         "ready": False,
         "day": day_key,
+        "attempts": attempts,
     }
 
     if tests.get("compile") and tests.get("import"):
