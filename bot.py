@@ -570,6 +570,26 @@ def _gen(url, body):
         raise
 
 
+KB_NOTE = ("\n\n=== مرجع معرفي من عقل التخصص (اتبعه: المنهجية والتفاصيل دي هي الصح) ===\n")
+KB_RULES = ("\n\nقواعد الإجابة: جاوب من المرجع فوق بمنهجية خبير، بالعامية المصرية، وخلي الإجابة على قد السؤال. "
+            "متقولش \"مش من شغلنا\" في سؤال أمني أو تقني. لو فيه حاجة إحنا مش بنعملها، قولها بصراحة من غير ما تدّعي قدرة.")
+
+
+def kb_block(text):
+    if not brains:
+        return ""
+    try:
+        return brains.context(text)
+    except Exception as e:
+        print("kb error", type(e).__name__, str(e)[:80], flush=True)
+        return ""
+
+
+def with_kb(system, text):
+    kb = kb_block(text)
+    return (system + KB_NOTE + kb + KB_RULES) if kb else system
+
+
 def ask_gemini(key, system, text):
     h = hist_get(key)
     h.append({"role": "user", "parts": [{"text": text}]})
@@ -2436,7 +2456,7 @@ def setup_profile():
 def owner_help():
     return ("أوامر الإدارة:\n/clients — قايمة الأنشطة\n/pending — الطلبات المستنية موافقتك\n"
             "/approve الكود — تفعيل نشاط\n/reject الكود — رفض ومسح نشاط\n"
-            "/link الكود — لينك النشاط\n/widget الكود — كود الودجت لموقعك\nالأمن: /asset add|verify|list — /sec دومين (دفاعي) — /probe دومين (نشط) — /retest دومين (مقارنة) — /hardening nginx|apache|htaccess|firewall — /seclog\n/client الكود — تجرب انت وضع النشاط ده\n/client off — رجع لوضعك\n/reset — امسح المحادثة\n"
+            "/link الكود — لينك النشاط\n/widget الكود — كود الودجت لموقعك\nالأمن: /asset add|verify|list — /sec دومين (دفاعي) — /probe دومين (نشط) — /retest دومين (مقارنة) — /report دومين (تقرير مخاطر + PDF) — /harden دومين (تحصين جاهز) — /hardening nginx|apache|htaccess|firewall — /kb (العقول) — /seclog\n/client الكود — تجرب انت وضع النشاط ده\n/client off — رجع لوضعك\n/reset — امسح المحادثة\n"
             "/voice — الرد الصوتي (on/off)، والصوت الافتراضي (/voice male|female)، وصوت كل نشاط\n"
             "/dev الطلب — وضع التطوير (تعديل مجرب، وبعدين deploy yes أو deploy no)\n"
             "أو قول «طور نفسك: ...» وأنا أجهزه وأوريك الملخص قبل النشر — ده ليك انت بس.\n"
@@ -2514,6 +2534,9 @@ def self_dev_request(text):
     """None لو مش طلب تطوير، "" لو طلب بدون تفاصيل، أو نص الطلب لو فيه تفاصيل."""
     t = (text or "").strip()
     low = t.lower()
+    # أي أمر سلاش مش /dev نفسه مش طلب تطوير (مثال: /device)
+    if low.startswith("/") and low != "/dev" and not low.startswith("/dev "):
+        return None
     for m in SELF_DEV_MARKERS:
         i = low.find(m)
         if i < 0:
@@ -2561,6 +2584,18 @@ try:
 except Exception as _e:
     active = None
     print("active module missing", type(_e).__name__, flush=True)
+
+try:
+    import report
+except Exception as _e:
+    report = None
+    print("report module missing", type(_e).__name__, flush=True)
+
+try:
+    import brains
+except Exception as _e:
+    brains = None
+    print("brains module missing", type(_e).__name__, flush=True)
 
 FILE_LIMIT = 6
 FILE_WINDOW = 3600
@@ -2966,7 +3001,7 @@ SEC_REQUEST_WORDS = ("افحص موقع", "افحص لي", "افحصلي", "اف
                      "اختبار اختراق", "اختبار الاختراق", "pentest", "penetration test", "سكان",
                      "scan my site", "اعمل سكان", "استغل ثغرة", "استغلال ثغرة", "هاك موقع",
                      "افحص البورتات", "سكان بورتات", "port scan", "افحص الثغرات", "اختبر الثغرات",
-                     "probe my site", "vulnerability scan")
+                     "probe my site", "vulnerability scan", "تقرير مخاطر", "risk report", "تقرير أمني")
 
 
 def sec_is_request(text):
@@ -3150,6 +3185,7 @@ def probe_run(chat_id, host, base, retest=False):
                 send(chat_id, active.diff_text((prev or {}).get("active"), a))
         except Exception as e:
             print("probe active report error", type(e).__name__, str(e)[:100], flush=True)
+    SEC_LAST["scan:" + host] = {"passive": p, "active": a, "at": int(time.time())}
     if store_ready():
         try:
             store_set(PROBE_KEY + host, json.dumps({
@@ -3198,6 +3234,254 @@ def probe_start(chat_id, target, retest=False):
     threading.Thread(target=probe_run, args=(chat_id, host, base, retest), daemon=True).start()
 
 
+# ---------------- تقرير المخاطر + التحصين ----------------
+REPORT_COOLDOWN = 600
+
+
+def report_send_text(chat_id, text, limit=3200):
+    chunk = ""
+    for line in text.split("\n"):
+        if len(chunk) + len(line) + 1 > limit and chunk.strip():
+            send(chat_id, chunk)
+            chunk = ""
+        chunk += line + "\n"
+    if chunk.strip():
+        send(chat_id, chunk)
+
+
+def last_scan(host):
+    got = SEC_LAST.get("scan:" + host)
+    if got:
+        return got
+    if store_ready():
+        try:
+            raw = store_get(PROBE_KEY + host)
+            if raw:
+                d = json.loads(raw)
+                d["at"] = d.get("at") or 0
+                SEC_LAST["scan:" + host] = d
+                return d
+        except Exception:
+            pass
+    return None
+
+
+def report_run(chat_id, host, base):
+    p = a = None
+    if security:
+        try:
+            p = security.scan(host, base)
+        except Exception as e:
+            print("report passive error", type(e).__name__, str(e)[:100], flush=True)
+    if active:
+        try:
+            a = active.scan(host)
+        except Exception as e:
+            print("report active error", type(e).__name__, str(e)[:100], flush=True)
+    if not p and not a:
+        send(chat_id, "التقرير وقع من غير نتيجة. جرب تاني بعد شوية.")
+        return
+    prev = last_scan(host)
+    SEC_LAST["scan:" + host] = {"passive": p, "active": a, "at": int(time.time())}
+    try:
+        text = report.build_text(host, p, a, prev)
+        report_send_text(chat_id, text)
+    except Exception as e:
+        print("report text error", type(e).__name__, str(e)[:100], flush=True)
+        send(chat_id, "التقرير وقع في العرض. جرب تاني.")
+        return
+    if gen_files:
+        try:
+            kind, fn, mime, data = gen_files.build(report.to_pdf_spec(host, p, a, prev))
+            tg_upload(chat_id, "sendDocument", "document", fn, mime, data, caption="نسخة PDF جاهزة للعميل")
+        except Exception as e:
+            print("report pdf error", type(e).__name__, str(e)[:100], flush=True)
+            send(chat_id, "التقرير النصي جاهز فوق. الـ PDF مش اتولد دلوقتي.")
+    if store_ready():
+        try:
+            store_set(PROBE_KEY + host, json.dumps({"at": int(time.time()), "active": a, "passive": p},
+                                                   ensure_ascii=False)[:60000])
+        except Exception:
+            pass
+    fs = report._uniq(p, a)
+    sec_log("report", "owner", host, "score=%s grade=%s pdf=%s" % (
+        report.combined_score(fs), report.grade_for(report.combined_score(fs)), bool(gen_files)))
+
+
+def report_start(chat_id, target):
+    if not is_owner_chat(chat_id):
+        sec_log("refused", chat_id, target, "غير المالك")
+        send(chat_id, "أدوات الفحص الأمني متاحة لصاحب البوت بس.")
+        return
+    if not security or not active or not report:
+        send(chat_id, "موديول التقرير مش متحمّل على السيرفر.")
+        return
+    host, base = security.norm_host(target)
+    if not host:
+        send(chat_id, "ابعت دومين أو لينك صح، مثال: /report black-wall.onrender.com")
+        return
+    a = (assets_all() or {}).get(host)
+    if not a:
+        sec_log("refused-unlisted", chat_id, host, "مش في القايمة")
+        send(chat_id, "الأصل ده مش في القايمة المسموحة، ومش هعمله تقرير. لو هو بتاعك: /asset add " + host)
+        return
+    if not a.get("verified"):
+        sec_log("refused-unverified", chat_id, host, "من غير تحقق")
+        send(chat_id, "الأصل مسجل بس محتاج تحقق ملكية الأول: /asset verify " + host)
+        return
+    key = "report:" + host
+    last = SEC_LAST.get(key) or 0
+    if time.time() - last < REPORT_COOLDOWN:
+        wait = int((REPORT_COOLDOWN - (time.time() - last)) / 60) + 1
+        send(chat_id, "لسه عملت تقرير لـ " + host + " قريب. استنى " + str(wait) + " دقيقة.")
+        return
+    SEC_LAST[key] = time.time()
+    send(chat_id, "بجهّز تقرير المخاطر الكامل لـ " + host + " (فحص دفاعي + نشط) وبعده PDF...")
+    threading.Thread(target=report_run, args=(chat_id, host, base), daemon=True).start()
+
+
+def harden_start(chat_id, arg):
+    if not is_owner_chat(chat_id):
+        sec_log("refused", chat_id, arg, "غير المالك")
+        send(chat_id, "أدوات الفحص الأمني متاحة لصاحب البوت بس.")
+        return
+    if not security or not report:
+        send(chat_id, "موديول التحصين مش متحمّل على السيرفر.")
+        return
+    parts = (arg or "").split()
+    if not parts:
+        send(chat_id, "استخدم: /harden دومين [nginx|htaccess|apache|dns]")
+        return
+    host, _ = security.norm_host(parts[0])
+    kind = parts[1].lower() if len(parts) > 1 else ""
+    if not host:
+        send(chat_id, "اكتب الدومين صح، مثال: /harden black-wall.onrender.com")
+        return
+    got = last_scan(host)
+    if not got:
+        send(chat_id, "مفيش فحص محفوظ لـ " + host + ". ابعت /probe " + host + " الأول، وبعدها /harden.")
+        return
+    fs = report._uniq(got.get("passive"), got.get("active"))
+    try:
+        report_send_text(chat_id, report.hardening_text(host, fs, kind))
+    except Exception as e:
+        print("harden error", type(e).__name__, str(e)[:100], flush=True)
+        send(chat_id, "مش قادر أطلع التحصين دلوقتي. جرب تاني.")
+
+
+# ---------------- سجل الأجهزة (عقل الموبايل) — للمالك بس ----------------
+DEV_KEY = "rafeeq:devices"
+
+
+def devices_all():
+    if not store_ready():
+        return dict(SEC_LAST.get("devices") or {})
+    try:
+        raw = store_get(DEV_KEY)
+        return json.loads(raw) if raw else {}
+    except Exception:
+        return {}
+
+
+def devices_save(d):
+    SEC_LAST["devices"] = d
+    if store_ready():
+        try:
+            store_set(DEV_KEY, json.dumps(d, ensure_ascii=False)[:80000])
+        except Exception:
+            pass
+
+
+def device_cmd(chat_id, arg):
+    if not is_owner_chat(chat_id):
+        sec_log("refused", chat_id, arg, "غير المالك - أجهزة")
+        send(chat_id, "سجل الأجهزة متاح لصاحب النشاط بس.")
+        return
+    M = brains.load("mobile_software") if brains else None
+    if not M:
+        send(chat_id, "عقل الموبايل مش متحمّل على السيرفر.")
+        return
+    parts = (arg or "").strip().split(None, 1)
+    sub = parts[0].lower() if parts else ""
+    rest = parts[1].strip() if len(parts) > 1 else ""
+    d = devices_all()
+    if sub in ("add", "ضيف", "سجل"):
+        f = [x.strip() for x in rest.split("|")]
+        if len(f) < 6:
+            send(chat_id, "الصيغة: /device add IMEI | موديل | كرتونة | فاتورة | اسم العميل | رقم البطاقة")
+            return
+        rec = {"imei": f[0], "model": f[1], "carton": f[2], "invoice": f[3],
+               "customer": f[4], "customer_id": f[5], "at": int(time.time())}
+        probs = M.validate_record(rec)
+        if probs:
+            sec_log("device-refused", chat_id, f[0][:20], " | ".join(probs)[:120])
+            send(chat_id, "مش هسجل من غير إثبات ملكية كامل:\n- " + "\n- ".join(probs))
+            return
+        d[M.digits_only(rec["imei"])] = rec
+        devices_save(d)
+        send(chat_id, "اتسجل ✅ " + rec["model"] + " — IMEI " + M.digits_only(rec["imei"])
+                      + "\nإثبات الملكية كامل (كرتونة + فاتورة + اسم + بطاقة).")
+        return
+    if sub in ("list", "القايمة", "قايمة"):
+        if not d:
+            send(chat_id, "السجل فاضي. /device add ...")
+            return
+        lines = ["الأجهزة المسجلة (" + str(len(d)) + "):"]
+        for k, r in list(d.items())[-15:]:
+            lines.append("- " + str(r.get("model")) + " | " + k + " | " + str(r.get("customer"))
+                         + (" | اتباع" if r.get("sold") else ""))
+        send(chat_id, "\n".join(lines))
+        return
+    if sub in ("show", "عرض"):
+        k = M.digits_only(rest)
+        r = d.get(k)
+        if not r:
+            send(chat_id, "مفيش جهاز بالـ IMEI ده في السجل.")
+            return
+        send(chat_id, "موديل: " + str(r.get("model")) + "\nIMEI: " + k + "\nعميل: " + str(r.get("customer"))
+                      + "\nفاتورة: " + str(r.get("invoice")) + "\nكرتونة: " + str(r.get("carton"))
+                      + ("\nالسعر: " + str(r.get("price")) if r.get("price") else ""))
+        return
+    if sub in ("sell", "بيع", "استلم"):
+        f = [x.strip() for x in rest.split("|")]
+        if len(f) < 2:
+            send(chat_id, "الصيغة: /device sell IMEI | السعر")
+            return
+        k = M.digits_only(f[0])
+        r = d.get(k)
+        probs = M.validate_record(r or {})
+        if probs:
+            sec_log("device-refused", chat_id, k[:20], "بيع من غير إثبات: " + " | ".join(probs)[:100])
+            send(chat_id, "مش هعمل بيع من غير إثبات ملكية كامل:\n- " + "\n- ".join(probs))
+            return
+        r["price"] = f[1]
+        r["sold"] = int(time.time())
+        d[k] = r
+        devices_save(d)
+        send(chat_id, "تم البيع ✅ " + str(r.get("model")) + " — " + str(r.get("price")))
+        if gen_files:
+            try:
+                kind, fn, mime, data = gen_files.build(M.receipt_spec(r))
+                tg_upload(chat_id, "sendDocument", "document", fn, mime, data, caption="إيصال + ضمان")
+            except Exception as e:
+                print("receipt error", type(e).__name__, str(e)[:80], flush=True)
+                send(chat_id, "الإيصال مش اتولد دلوقتي (مشكلة في توليد الملف).")
+        sec_log("device-sell", "owner", k, "price=" + str(f[1]))
+        return
+    send(chat_id, "أوامر الأجهزة: /device add | list | show IMEI | sell IMEI | السعر")
+
+
+def kb_start(chat_id, arg):
+    if not brains:
+        send(chat_id, "قاعدة المعرفة مش متحمّلة على السيرفر.")
+        return
+    arg = (arg or "").strip().lower()
+    if not arg:
+        send(chat_id, brains.listing())
+        return
+    send(chat_id, brains.describe(arg))
+
+
 def handle(msg):
     chat_id = msg["chat"]["id"]
     user = msg.get("from", {})
@@ -3208,7 +3492,7 @@ def handle(msg):
         return
     text = msg.get("text")
     print("in", uid, "owner" if owner else "guest", (text or "")[:90].replace("\n", " "), flush=True)
-    if not owner and text is not None and (sec_is_request(text) or re.match(r"^/(sec|asset|hardening|seclog|probe|retest)\b", text.strip(), re.I)):
+    if not owner and text is not None and (sec_is_request(text) or re.match(r"^/(sec|asset|hardening|harden|seclog|probe|retest|report|device)\b", text.strip(), re.I)):
         sec_log("refused", uid, text[:100], "طلب أدوات أمنية من غير المالك")
         send(chat_id, "أدوات الفحص والاختبار الأمني متاحة لصاحب البوت بس، مش للعملاء. لو محتاج تأمين موقعك، كلم عبد الحميد وهو اللي يقدر يساعدك فيه.")
         return
@@ -3492,7 +3776,7 @@ def handle(msg):
         if low.startswith("/deploy"):
             handle_deploy(chat_id, low)
             return
-        if low.startswith("/dev") or low.startswith("dev ") or low.startswith("تطوير"):
+        if low == "/dev" or low.startswith("/dev ") or low.startswith("dev ") or low.startswith("تطوير"):
             handle_dev(chat_id, text.strip())
             return
         if low.startswith("/pending"):
@@ -3578,6 +3862,18 @@ def handle(msg):
             return
         if low.startswith("/retest"):
             probe_start(chat_id, low[7:].strip(), retest=True)
+            return
+        if low.startswith("/report"):
+            report_start(chat_id, low[7:].strip())
+            return
+        if low.startswith("/harden"):
+            harden_start(chat_id, low[7:].strip())
+            return
+        if low.startswith("/kb"):
+            kb_start(chat_id, low[3:].strip())
+            return
+        if low.startswith("/device") or low.startswith("/جهاز"):
+            device_cmd(chat_id, low.split(None, 1)[1].strip() if " " in low else "")
             return
         if low.startswith("/hardening") or low.startswith("/تأمين"):
             sp = low.split(None, 1)
@@ -3718,7 +4014,7 @@ def handle(msg):
                 return
 
     if owner and str(chat_id) not in bindings:
-        reply = ask_gemini(("owner", str(chat_id)), SYSTEM_OWNER + mem_block("owner", chat_id), text)
+        reply = ask_gemini(("owner", str(chat_id)), with_kb(SYSTEM_OWNER + mem_block("owner", chat_id), text), text)
         if reply is None:
             send(chat_id, "معلش، حصلت مشكلة عندي دلوقتي. جرب تاني بعد شوية.")
             return
@@ -3742,7 +4038,7 @@ def handle(msg):
         send(chat_id, PENDING_MSG)
         print("pending client", code, "skipped", flush=True)
         return
-    reply = ask_gemini((code, str(chat_id)), customer_system(client, mem_block(code, chat_id)), text)
+    reply = ask_gemini((code, str(chat_id)), with_kb(customer_system(client, mem_block(code, chat_id)), text), text)
     if reply is None:
         send(chat_id, "معلش، حصلت مشكلة عندي دلوقتي. جرب تاني بعد شوية.")
         return
@@ -3799,7 +4095,7 @@ def api_chat(data):
         return {"reply": PENDING_MSG}
     if not allow("w:" + str(code), session, WIDGET_DAILY):
         return {"reply": "معلش، بعتّ رسايل كتير دلوقتي. جرب تاني بعد شوية."}
-    reply = ask_gemini(("widget", code, session), customer_system(client), text)
+    reply = ask_gemini(("widget", code, session), with_kb(customer_system(client), text), text)
     if reply is None:
         return {"reply": "معلش، حصلت مشكلة عندي دلوقتي. جرب تاني بعد شوية."}
     handoff = "[[ESC]]" in reply
