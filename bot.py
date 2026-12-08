@@ -1,4 +1,4 @@
-import os, json, time, datetime, threading, urllib.request, urllib.error, urllib.parse, secrets, html, html.parser, re, base64, hashlib, shutil, subprocess, wave, io
+import os, json, time, datetime, threading, urllib.request, urllib.error, urllib.parse, secrets, html, html.parser, re, base64, hashlib, shutil, subprocess, wave, io, csv, ast
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
@@ -642,6 +642,488 @@ def ask_gemini_media(system, question, mime, data):
             print("media", model, type(e).__name__, flush=True)
     return None
 
+# ================= Excel / CSV: قراءة وتعديل =================
+SHEET_MAX_BYTES = 600 * 1024
+SHEET_TTL = 45 * 60
+SHEET_MIME = {"xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              "csv": "text/csv"}
+SHEET_OPS = """التعديلات المسموحة (اختار اللي يناسب طلب المستخدم، وحروف الأعمدة الكبيرة):
+{"op":"set_cell","cell":"B2","value":"..."}
+{"op":"add_column","header":"الإجمالي","expr":"C*D"}          expr = حساب من حروف الأعمدة
+{"op":"add_column","header":"الإجمالي","formula":"=C{r}*D{r}"}  formula = معادلة إكسل (r = رقم الصف)
+{"op":"compute_column","col":"D","expr":"B*C"}                يعيد حساب عمود موجود
+{"op":"set_column","col":"D","from_row":2,"values":["1","2"]}
+{"op":"add_row","values":["اسم","2","30"]}
+{"op":"delete_row","row":5}
+{"op":"rename_header","col":"C","to":"السعر"}
+{"op":"sort_by","col":"D","desc":true}
+{"op":"drop_empty_rows"}
+{"op":"set_number_format","col":"C","fmt":"#,##0.00"}"""
+
+SHEET_SYS = ("أنت محرر شيتات إكسل محترف. حوّل طلب المستخدم لمصفوفة JSON بس من غير أي كلام تاني، "
+             "كل عنصر عملية واحدة من العمليات المسموحة. رجّع [] لو مفيش تعديل واضح.\n\n" + SHEET_OPS)
+
+
+def sheet_key(chat_id):
+    return "rafeeq:sheet:" + str(chat_id)
+
+
+def sheet_kind(filename, mime):
+    n = (filename or "").lower()
+    m = (mime or "").lower()
+    if n.endswith(".csv") or m in ("text/csv", "application/csv"):
+        return "csv"
+    if n.endswith(".xlsx") or n.endswith(".xlsm") or "spreadsheetml" in m:
+        return "xlsx"
+    return ""
+
+
+def _col_letter(i):
+    s = ""
+    while i > 0:
+        i, r = divmod(i - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+def _col_index(spec):
+    s = str(spec if spec is not None else "").strip()
+    if not s:
+        return 0
+    if s.isdigit():
+        return int(s)
+    s = s.upper()
+    n = 0
+    for ch in s:
+        if not ("A" <= ch <= "Z"):
+            return 0
+        n = n * 26 + (ord(ch) - 64)
+    return n
+
+
+def sheet_open(kind, blob):
+    try:
+        if kind == "csv":
+            txt = blob.decode("utf-8-sig", "replace")
+            first = txt.splitlines()[0] if txt.strip() else ""
+            delim = ";" if first.count(";") > first.count(",") else ","
+            rows = [list(r) for r in csv.reader(io.StringIO(txt), delimiter=delim)]
+            return {"kind": "csv", "rows": rows, "delim": delim}
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(blob))
+        return {"kind": "xlsx", "wb": wb}
+    except Exception as e:
+        print("sheet open error", type(e).__name__, str(e)[:80], flush=True)
+        return None
+
+
+def sheet_nrows(sh):
+    if sh["kind"] == "csv":
+        return len(sh["rows"])
+    return sh["wb"].active.max_row or 0
+
+
+def sheet_ncols(sh):
+    if sh["kind"] == "csv":
+        return max([len(r) for r in sh["rows"]] or [0])
+    return sh["wb"].active.max_column or 0
+
+
+def sheet_headers(sh):
+    n = sheet_ncols(sh)
+    if sh["kind"] == "csv":
+        return list(sh["rows"][0]) if sh["rows"] else []
+    if not n:
+        return []
+    return [c.value for c in sh["wb"].active[1]]
+
+
+def sheet_get(sh, r, c):
+    if sh["kind"] == "csv":
+        rows = sh["rows"]
+        if 1 <= r <= len(rows) and 1 <= c <= len(rows[r - 1]):
+            return rows[r - 1][c - 1]
+        return None
+    return sh["wb"].active.cell(row=r, column=c).value
+
+
+def sheet_set(sh, r, c, v):
+    if sh["kind"] == "csv":
+        rows = sh["rows"]
+        while len(rows) < r:
+            rows.append([])
+        row = rows[r - 1]
+        while len(row) < c:
+            row.append("")
+        row[c - 1] = v
+    else:
+        sh["wb"].active.cell(row=r, column=c).value = v
+
+
+def sheet_add_row(sh, values):
+    vals = [("" if v is None else v) for v in (values or [])]
+    if sh["kind"] == "csv":
+        sh["rows"].append(vals)
+    else:
+        sh["wb"].active.append(vals)
+
+
+def sheet_del_row(sh, r):
+    if r < 2:
+        return
+    if sh["kind"] == "csv":
+        if 1 <= r <= len(sh["rows"]):
+            sh["rows"].pop(r - 1)
+    else:
+        sh["wb"].active.delete_rows(r, 1)
+
+
+def _find_col(sh, spec):
+    i = _col_index(spec)
+    if i:
+        return i
+    name = str(spec if spec is not None else "").strip().lower()
+    if not name:
+        return 0
+    for j, h in enumerate(sheet_headers(sh), start=1):
+        if str(h if h is not None else "").strip().lower() == name:
+            return j
+    return 0
+
+
+def _num(v):
+    if isinstance(v, (int, float)):
+        return float(v)
+    s = str(v if v is not None else "").replace(",", "").strip()
+    try:
+        return float(s)
+    except Exception:
+        return 0.0
+
+
+def _eval_expr(expr, cells):
+    src = str(expr if expr is not None else "").strip()
+    if not src:
+        return None
+    try:
+        node = ast.parse(src, mode="eval")
+    except Exception:
+        return None
+
+    def ev(n):
+        if isinstance(n, ast.Expression):
+            return ev(n.body)
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)):
+            return float(n.value)
+        if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
+            a, b = ev(n.left), ev(n.right)
+            if isinstance(n.op, ast.Add):
+                return a + b
+            if isinstance(n.op, ast.Sub):
+                return a - b
+            if isinstance(n.op, ast.Mult):
+                return a * b
+            return (a / b) if b else 0.0
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.USub):
+            return -ev(n.operand)
+        if isinstance(n, ast.Name):
+            return _num(cells.get(n.id.upper()))
+        if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "round" and n.args:
+            digits = int(ev(n.args[1])) if len(n.args) > 1 else 0
+            return round(ev(n.args[0]), digits)
+        raise ValueError("bad")
+
+    try:
+        return ev(node)
+    except Exception:
+        return None
+
+
+def _row_cells(sh, r, ncols):
+    cells = {}
+    for c in range(1, ncols + 1):
+        cells[_col_letter(c)] = sheet_get(sh, r, c)
+    return cells
+
+
+def sheet_apply(sh, ops):
+    done, bad = [], []
+    for op in (ops or [])[:12]:
+        if not isinstance(op, dict):
+            continue
+        k = str(op.get("op") or "").strip()
+        try:
+            if k == "set_cell":
+                cell = str(op.get("cell") or "").strip().upper()
+                m = re.match(r"^([A-Z]{1,3})(\d{1,6})$", cell)
+                if not m:
+                    bad.append("cell")
+                    continue
+                sheet_set(sh, int(m.group(2)), _col_index(m.group(1)), op.get("value"))
+                done.append("خلية " + cell)
+            elif k in ("add_column", "compute_column"):
+                nc = sheet_ncols(sh)
+                ci = _find_col(sh, op.get("col")) if k == "compute_column" else 0
+                if not ci:
+                    ci = nc + 1
+                head = op.get("header")
+                if k == "add_column" and head:
+                    sheet_set(sh, 1, ci, head)
+                expr, formula = op.get("expr"), op.get("formula")
+                nr = sheet_nrows(sh)
+                filled = 0
+                for r in range(2, nr + 1):
+                    if formula:
+                        sheet_set(sh, r, ci, str(formula).replace("{r}", str(r)))
+                        filled += 1
+                    elif expr:
+                        v = _eval_expr(expr, _row_cells(sh, r, max(nc, ci)))
+                        if v is None:
+                            continue
+                        if abs(v - round(v)) < 1e-9:
+                            v = int(round(v))
+                        sheet_set(sh, r, ci, v)
+                        filled += 1
+                if filled:
+                    done.append("عمود %s (%d صف)" % (head or _col_letter(ci), filled))
+                else:
+                    bad.append("عمود %s" % (head or _col_letter(ci)))
+            elif k == "set_column":
+                ci = _find_col(sh, op.get("col"))
+                if not ci:
+                    bad.append("set_column")
+                    continue
+                start = int(op.get("from_row") or 2)
+                for i, v in enumerate(op.get("values") or []):
+                    sheet_set(sh, start + i, ci, v)
+                done.append("عمود %s" % _col_letter(ci))
+            elif k == "add_row":
+                sheet_add_row(sh, op.get("values") or [])
+                done.append("صف جديد")
+            elif k == "delete_row":
+                sheet_del_row(sh, int(op.get("row") or 0))
+                done.append("مسح صف %s" % op.get("row"))
+            elif k == "rename_header":
+                ci = _find_col(sh, op.get("col"))
+                if not ci:
+                    bad.append("rename_header")
+                    continue
+                sheet_set(sh, 1, ci, op.get("to"))
+                done.append("اسم العمود %s" % _col_letter(ci))
+            elif k == "sort_by":
+                ci = _find_col(sh, op.get("col"))
+                nr, nc = sheet_nrows(sh), sheet_ncols(sh)
+                if not ci or nr < 3:
+                    bad.append("sort_by")
+                    continue
+
+                def keyf(r):
+                    v = sheet_get(sh, r, ci)
+                    if isinstance(v, (int, float)):
+                        return (0, float(v), "")
+                    s = str(v if v is not None else "").replace(",", "").strip()
+                    try:
+                        return (0, float(s), "")
+                    except Exception:
+                        return (1, 0.0, s)
+
+                idx = list(range(2, nr + 1))
+                idx.sort(key=keyf, reverse=bool(op.get("desc")))
+                data = [[sheet_get(sh, r, c) for c in range(1, nc + 1)] for r in idx]
+                for i, r in enumerate(range(2, nr + 1)):
+                    for c in range(1, nc + 1):
+                        sheet_set(sh, r, c, data[i][c - 1])
+                done.append("ترتيب حسب %s" % (op.get("col") or _col_letter(ci)))
+            elif k == "drop_empty_rows":
+                nr = sheet_nrows(sh)
+                nc = sheet_ncols(sh)
+                removed = 0
+                for r in range(nr, 1, -1):
+                    if all(str(sheet_get(sh, r, c) if sheet_get(sh, r, c) is not None else "").strip() == ""
+                           for c in range(1, nc + 1)):
+                        sheet_del_row(sh, r)
+                        removed += 1
+                done.append("مسح %d صف فاضي" % removed)
+            elif k == "set_number_format":
+                ci = _find_col(sh, op.get("col"))
+                if not ci or sh["kind"] != "xlsx":
+                    bad.append("format")
+                    continue
+                for r in range(2, sheet_nrows(sh) + 1):
+                    sh["wb"].active.cell(row=r, column=ci).number_format = str(op.get("fmt") or "#,##0.00")
+                done.append("تنسيق أرقام %s" % _col_letter(ci))
+            else:
+                bad.append(k or "?")
+        except Exception as e:
+            print("sheet op error", k, type(e).__name__, flush=True)
+            bad.append(k or "?")
+    return done, bad
+
+
+def sheet_preview(sh, limit=12):
+    nr, nc = sheet_nrows(sh), sheet_ncols(sh)
+    heads = sheet_headers(sh)
+    parts = ["الصفوف: %d، الأعمدة: %d" % (nr, nc)]
+    if heads:
+        parts.append("الأعمدة: " + "، ".join(
+            "%s=%s" % (_col_letter(i), str(h if h is not None else "")) for i, h in enumerate(heads[:nc], start=1)))
+    show = min(nr, 1 + limit)
+    for r in range(2, show + 1):
+        vals = []
+        for c in range(1, min(nc, 10) + 1):
+            v = sheet_get(sh, r, c)
+            vals.append("" if v is None else str(v)[:20])
+        parts.append("%d: %s" % (r, " | ".join(vals)))
+    if nr > show:
+        parts.append("... وفي %d صف كمان" % (nr - show))
+    return "\n".join(parts)
+
+
+def _json_list(text):
+    t = (text or "").strip()
+    t = re.sub(r"```(?:json)?", "", t).strip()
+    i, j = t.find("["), t.rfind("]")
+    if i < 0 or j <= i:
+        return None
+    try:
+        got = json.loads(t[i:j + 1])
+    except Exception:
+        return None
+    return got if isinstance(got, list) else None
+
+
+def sheet_plan(question, preview):
+    prompt = "الشيت الحالي:\n" + preview + "\n\nطلب المستخدم: " + str(question or "")[:600]
+    text = ask_once(SHEET_SYS, prompt, temperature=0.1, max_tokens=800)
+    if not text:
+        return None
+    return _json_list(text)
+
+
+def sheet_dump(sh, name):
+    base = os.path.basename(name or "")
+    if sh["kind"] == "csv":
+        buf = io.StringIO()
+        w = csv.writer(buf, delimiter=sh.get("delim") or ",")
+        for row in sh["rows"]:
+            w.writerow(["" if v is None else v for v in row])
+        fn = base if base.lower().endswith(".csv") else (os.path.splitext(base)[0] or "sheet") + ".csv"
+        return fn, SHEET_MIME["csv"], buf.getvalue().encode("utf-8-sig")
+    out = io.BytesIO()
+    sh["wb"].save(out)
+    stem = os.path.splitext(base)[0] or "sheet"
+    fn = base if base.lower().endswith(".xlsx") else stem + ".xlsx"
+    return fn, SHEET_MIME["xlsx"], out.getvalue()
+
+
+def sheet_save(chat_id, kind, name, blob):
+    payload = json.dumps({"kind": kind, "name": name, "t": int(time.time()),
+                          "b64": base64.b64encode(blob).decode()})
+    try:
+        store_set(sheet_key(chat_id), payload)
+        return True
+    except Exception as e:
+        print("sheet save error", type(e).__name__, str(e)[:60], flush=True)
+        return False
+
+
+def sheet_load(chat_id):
+    raw = store_get(sheet_key(chat_id))
+    if not raw:
+        return None
+    try:
+        got = json.loads(raw)
+    except Exception:
+        return None
+    if not isinstance(got, dict):
+        return None
+    if int(time.time()) - int(got.get("t") or 0) > SHEET_TTL:
+        return None
+    try:
+        blob = base64.b64decode(got.get("b64") or "")
+    except Exception:
+        return None
+    sh = sheet_open(got.get("kind") or "xlsx", blob)
+    if not sh:
+        return None
+    sh["name"] = got.get("name") or ""
+    return sh
+
+
+def sheet_clear(chat_id):
+    try:
+        store_del(sheet_key(chat_id))
+    except Exception as e:
+        print("sheet clear error", type(e).__name__, flush=True)
+
+
+def resolve_ctx(chat_id, owner):
+    """مين اللي بيكلمني: المالك ولا عميل متوافق عليه."""
+    if owner and str(chat_id) not in bindings:
+        return "owner", SYSTEM_OWNER
+    code, client = client_for(chat_id)
+    if not is_approved(client):
+        send(chat_id, PENDING_MSG)
+        print("pending client sheet", code, flush=True)
+        return None, None
+    return code, customer_system(client, mem_block(code, chat_id))
+
+
+def sheet_edit(sh, question, code, session, want_voice, chat_id):
+    """ينفذ تعديل واحد بالكلام ويرجع الملف. True لو اتنفذ."""
+    ops = sheet_plan(question, sheet_preview(sh))
+    if ops is None:
+        send_reply(chat_id, "معلش، مقدرتش أفهم التعديل ده. قولي مثلًا: «ضيف عمود الإجمالي = الكمية × السعر» أو «رتّب حسب التاريخ».", code, session, want_voice)
+        return False
+    if not ops:
+        send_reply(chat_id, "مش لاقي في كلامك تعديل واضح للشيت. قولي عايز أغيّر إيه بالظبط.", code, session, want_voice)
+        return False
+    done, bad = sheet_apply(sh, ops)
+    if not done:
+        send_reply(chat_id, "حاولت أنفذ التعديل بس مش عارف أوصله لخلايا الشيت. قولي التعديل بشكل أبسط.", code, session, want_voice)
+        return False
+    fn, mime, data = sheet_dump(sh, sh.get("name"))
+    try:
+        tg_upload(chat_id, "sendDocument", "document", fn, mime, data, caption="تم التعديل ✅")
+    except Exception as e:
+        print("sheet send error", type(e).__name__, flush=True)
+        send(chat_id, "نفذت التعديل بس مش قادر أبعت الملف. جرب تاني.")
+        return False
+    if len(data) <= SHEET_MAX_BYTES:
+        sheet_save(chat_id, sh.get("kind"), fn, data)
+    else:
+        sheet_clear(chat_id)
+    lines = ["تم ✅ " + "، ".join(done[:6])]
+    if bad:
+        lines.append("اللي مقدرتش أنفذه: " + "، ".join([str(b) for b in bad[:4]]))
+    lines.append("")
+    lines.append("تحب أعدل حاجة تانية؟ لو خلصت قولي «خلاص».")
+    send_reply(chat_id, "\n".join(lines), code, session, want_voice)
+    print("sheet out", code, fn, len(data), "ops=" + str(len(done)), flush=True)
+    return True
+
+
+def sheet_in(chat_id, code, system, session, filename, kind, blob, caption, want_voice):
+    if len(blob) > SHEET_MAX_BYTES:
+        send(chat_id, "الملف كبير عليّ شوية. ابعته أصغر، أو ابعته ومعاه الأمر في نفس الرسالة (مثال: ضيف عمود الإجمالي).")
+        return
+    sh = sheet_open(kind, blob)
+    if not sh:
+        send(chat_id, "معلش، مش قادر أفتح الملف ده. اتأكد إنه xlsx أو csv سليم وابعته تاني.")
+        return
+    sh["name"] = filename or ("sheet." + kind)
+    print("sheet in", code, kind, sh["name"], len(blob), "rows", sheet_nrows(sh), flush=True)
+    cap = (caption or "").strip()
+    if cap and len(cap) > 3:
+        sheet_edit(sh, cap, code, session, want_voice, chat_id)
+        return
+    saved = sheet_save(chat_id, kind, sh["name"], blob)
+    if not saved:
+        send(chat_id, "الملف كبير على الذاكرة عندي. ابعته تاني ومعاه الأمر في نفس الرسالة، مثال: «ضيف عمود الإجمالي».")
+        return
+    send_reply(chat_id, "وصلني الشيت: " + sh["name"] + "\n" + sheet_preview(sh, 8) + "\n\nقولي عايز أعدل إيه وأنا أبعتهولك معدّل.", code, session, want_voice)
+
+
 def send(chat_id, text):
     try:
         call(f"{TG}/sendMessage", {"chat_id": chat_id, "text": text[:4000]})
@@ -1079,7 +1561,9 @@ def owner_help():
             "/voice — الرد الصوتي (on/off)، والصوت الافتراضي (/voice male|female)، وصوت كل نشاط\n"
             "/dev الطلب — وضع التطوير (تعديل مجرب، وبعدين deploy yes أو deploy no)\n"
             "فكرني بعد ٣٠ دقيقة ... / فكرني الساعة ٥ ... /tasks — تذكيراتك\n"
-            "الملفات: اطلب \"اعملي ميزانية إكسل\" أو \"عرض سعر PDF\" وأنا أجهزه وأبعته ملف.")
+            "الملفات: اطلب \"اعملي ميزانية إكسل\" أو \"عرض سعر PDF\" وأنا أجهزه وأبعته ملف.\n"
+            "شيت جاهز: ابعته xlsx أو csv وقولي التعديل (ضيف عمود، رتّب، امسح صف) وأبعتهولك معدّل.\n"
+            "صور وPDF: ابعتها وأنا أقراها وأطلعلك اللي فيها.")
 
 def pending_clients():
     rows = [(code, c) for code, c in all_clients().items() if not is_approved(c)]
@@ -1551,6 +2035,21 @@ def handle(msg):
     if not text:
         photo = msg.get("photo") or []
         doc = msg.get("document") or {}
+        skind = sheet_kind(doc.get("file_name"), doc.get("mime_type")) if doc else ""
+        if skind:
+            print("sheet upload", uid, skind, str(doc.get("file_name") or "")[:40], flush=True)
+            try:
+                sblob = tg_download(doc.get("file_id"))
+            except Exception as e:
+                print("sheet download error", type(e).__name__, flush=True)
+                send(chat_id, "معلش، مش قادر أنزّل الملف. جرب تبعته تاني.")
+                return
+            scode, ssystem = resolve_ctx(chat_id, owner)
+            if not scode:
+                return
+            scap = msg.get("caption") or ""
+            sheet_in(chat_id, scode, ssystem, str(chat_id), str(doc.get("file_name") or ""), skind, sblob, scap, voice_on() or wants_voice(scap))
+            return
         mfile_id, mmime = None, ""
         if photo:
             mfile_id, mmime = photo[-1].get("file_id"), "image/jpeg"
@@ -1586,8 +2085,24 @@ def handle(msg):
                 mem_add(mcode, chat_id, user.get("first_name"), caption or "[صورة/ملف]", reply)
             send_reply(chat_id, reply, mcode, str(chat_id), voice_on() or wants_voice(caption))
             return
-        send(chat_id, "ابعتلي نص أو فويس أو صورة أو PDF يا صاحبي.")
+        send(chat_id, "ابعتلي نص أو فويس أو صورة أو PDF أو شيت إكسل يا صاحبي.")
         return
+
+    if not text.startswith("/"):
+        sh = sheet_load(chat_id)
+        if sh:
+            low = text.strip().lower()
+            scode, ssystem = resolve_ctx(chat_id, owner)
+            if not scode:
+                return
+            svoice = voice_on() or wants_voice(text)
+            if low in ("خلاص", "خلصت", "تم", "تمام كده", "مش عايز", "بلاش", "شكرا", "شكراً"):
+                sheet_clear(chat_id)
+                send_reply(chat_id, "تمام، قفلت الشيت. لو حبيت تعدل فيه تاني ابعتهولي من الأول.", scode, str(chat_id), svoice)
+                return
+            print("sheet ask", scode, text[:80].replace("\n", " "), flush=True)
+            sheet_edit(sh, text, scode, str(chat_id), svoice, chat_id)
+            return
 
     if text.startswith("/start"):
         payload = text[6:].strip()
