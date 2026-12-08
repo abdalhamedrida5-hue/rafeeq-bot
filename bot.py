@@ -2436,7 +2436,7 @@ def setup_profile():
 def owner_help():
     return ("أوامر الإدارة:\n/clients — قايمة الأنشطة\n/pending — الطلبات المستنية موافقتك\n"
             "/approve الكود — تفعيل نشاط\n/reject الكود — رفض ومسح نشاط\n"
-            "/link الكود — لينك النشاط\n/widget الكود — كود الودجت لموقعك\nالأمن: /asset add|verify|list — /sec دومين — /hardening nginx|apache|htaccess|firewall — /seclog\n/client الكود — تجرب انت وضع النشاط ده\n/client off — رجع لوضعك\n/reset — امسح المحادثة\n"
+            "/link الكود — لينك النشاط\n/widget الكود — كود الودجت لموقعك\nالأمن: /asset add|verify|list — /sec دومين (دفاعي) — /probe دومين (نشط) — /retest دومين (مقارنة) — /hardening nginx|apache|htaccess|firewall — /seclog\n/client الكود — تجرب انت وضع النشاط ده\n/client off — رجع لوضعك\n/reset — امسح المحادثة\n"
             "/voice — الرد الصوتي (on/off)، والصوت الافتراضي (/voice male|female)، وصوت كل نشاط\n"
             "/dev الطلب — وضع التطوير (تعديل مجرب، وبعدين deploy yes أو deploy no)\n"
             "أو قول «طور نفسك: ...» وأنا أجهزه وأوريك الملخص قبل النشر — ده ليك انت بس.\n"
@@ -2555,6 +2555,12 @@ try:
 except Exception as _e:
     security = None
     print("security module missing", type(_e).__name__, flush=True)
+
+try:
+    import active
+except Exception as _e:
+    active = None
+    print("active module missing", type(_e).__name__, flush=True)
 
 FILE_LIMIT = 6
 FILE_WINDOW = 3600
@@ -2958,7 +2964,9 @@ SEC_COOLDOWN = 600
 
 SEC_REQUEST_WORDS = ("افحص موقع", "افحص لي", "افحصلي", "افحص الدومين", "اختبر موقع", "اختبر الموقع",
                      "اختبار اختراق", "اختبار الاختراق", "pentest", "penetration test", "سكان",
-                     "scan my site", "اعمل سكان", "استغل ثغرة", "استغلال ثغرة", "هاك موقع")
+                     "scan my site", "اعمل سكان", "استغل ثغرة", "استغلال ثغرة", "هاك موقع",
+                     "افحص البورتات", "سكان بورتات", "port scan", "افحص الثغرات", "اختبر الثغرات",
+                     "probe my site", "vulnerability scan")
 
 
 def sec_is_request(text):
@@ -3101,6 +3109,95 @@ def sec_start(chat_id, target):
     threading.Thread(target=sec_run, args=(chat_id, host, base), daemon=True).start()
 
 
+# ---------------- الفحص النشط غير المدمّر (للمالك بس) ----------------
+PROBE_COOLDOWN = 900
+PROBE_KEY = "rafeeq:probe:last:"
+
+
+def probe_run(chat_id, host, base, retest=False):
+    p = a = None
+    if security:
+        try:
+            p = security.scan(host, base)
+        except Exception as e:
+            print("probe passive error", type(e).__name__, str(e)[:100], flush=True)
+    if active:
+        try:
+            a = active.scan(host)
+        except Exception as e:
+            print("probe active error", type(e).__name__, str(e)[:100], flush=True)
+    if not p and not a:
+        send(chat_id, "الفحص وقع من غير نتيجة. جرب تاني بعد شوية.")
+        return
+    prev = None
+    if store_ready():
+        try:
+            raw = store_get(PROBE_KEY + host)
+            prev = json.loads(raw) if raw else None
+        except Exception:
+            prev = None
+    if p:
+        SEC_LAST["last:" + host] = p
+        try:
+            send(chat_id, security.report_text(p))
+        except Exception as e:
+            print("probe report error", type(e).__name__, str(e)[:100], flush=True)
+            send(chat_id, "الفحص الدفاعي خلص بس التقرير وقع في العرض. جرب تاني.")
+    if a:
+        try:
+            send(chat_id, active.report_text(a))
+            if retest:
+                send(chat_id, active.diff_text((prev or {}).get("active"), a))
+        except Exception as e:
+            print("probe active report error", type(e).__name__, str(e)[:100], flush=True)
+    if store_ready():
+        try:
+            store_set(PROBE_KEY + host, json.dumps({
+                "at": int(time.time()),
+                "active": a,
+                "passive": {"score": (p or {}).get("score"), "grade": (p or {}).get("grade"),
+                            "findings": (p or {}).get("findings") or []},
+            }, ensure_ascii=False)[:60000])
+        except Exception:
+            pass
+    sec_log("retest" if retest else "probe", "owner", host,
+            "active=%s/%s passive=%s" % ((a or {}).get("score", "-"), (a or {}).get("grade", "-"),
+                                         (p or {}).get("score", "-")))
+
+
+def probe_start(chat_id, target, retest=False):
+    if not is_owner_chat(chat_id):
+        sec_log("refused", chat_id, target, "غير المالك")
+        send(chat_id, "أدوات الفحص الأمني متاحة لصاحب البوت بس.")
+        return
+    if not security or not active:
+        send(chat_id, "موديول الفحص مش متحمّل على السيرفر.")
+        return
+    host, base = security.norm_host(target)
+    if not host:
+        send(chat_id, "ابعت دومين أو لينك صح، مثال: /probe black-wall.onrender.com")
+        return
+    a = (assets_all() or {}).get(host)
+    if not a:
+        sec_log("refused-unlisted", chat_id, host, "مش في القايمة")
+        send(chat_id, "الأصل ده مش في القايمة المسموحة، ومش هفحصه. لو هو بتاعك: /asset add " + host)
+        return
+    if not a.get("verified"):
+        sec_log("refused-unverified", chat_id, host, "من غير تحقق")
+        send(chat_id, "الأصل مسجل بس محتاج تحقق ملكية الأول: /asset verify " + host)
+        return
+    key = "probe:" + host
+    last = SEC_LAST.get(key) or 0
+    if time.time() - last < PROBE_COOLDOWN:
+        wait = int((PROBE_COOLDOWN - (time.time() - last)) / 60) + 1
+        send(chat_id, "لسه عملت فحص نشط لـ " + host + " قريب. استنى " + str(wait) + " دقيقة.")
+        return
+    SEC_LAST[key] = time.time()
+    send(chat_id, ("بفحص " + host + " تاني وأقارن بالإصلاحات...") if retest else
+         ("بفحص " + host + " فحص نشط غير مدمّر (بورتات، بانرات، طرق HTTP، مسارات مكشوفة) + الفحص الدفاعي..."))
+    threading.Thread(target=probe_run, args=(chat_id, host, base, retest), daemon=True).start()
+
+
 def handle(msg):
     chat_id = msg["chat"]["id"]
     user = msg.get("from", {})
@@ -3111,7 +3208,7 @@ def handle(msg):
         return
     text = msg.get("text")
     print("in", uid, "owner" if owner else "guest", (text or "")[:90].replace("\n", " "), flush=True)
-    if not owner and text is not None and (sec_is_request(text) or re.match(r"^/(sec|asset|hardening|seclog)\b", text.strip(), re.I)):
+    if not owner and text is not None and (sec_is_request(text) or re.match(r"^/(sec|asset|hardening|seclog|probe|retest)\b", text.strip(), re.I)):
         sec_log("refused", uid, text[:100], "طلب أدوات أمنية من غير المالك")
         send(chat_id, "أدوات الفحص والاختبار الأمني متاحة لصاحب البوت بس، مش للعملاء. لو محتاج تأمين موقعك، كلم عبد الحميد وهو اللي يقدر يساعدك فيه.")
         return
@@ -3475,6 +3572,12 @@ def handle(msg):
             return
         if low.startswith("/sec"):
             sec_start(chat_id, low[4:].strip())
+            return
+        if low.startswith("/probe"):
+            probe_start(chat_id, low[6:].strip(), retest=False)
+            return
+        if low.startswith("/retest"):
+            probe_start(chat_id, low[7:].strip(), retest=True)
             return
         if low.startswith("/hardening") or low.startswith("/تأمين"):
             sp = low.split(None, 1)
