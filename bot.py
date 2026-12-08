@@ -340,15 +340,20 @@ def voice_on():
     return (get_setting("voice", "on") or "on").strip().lower() != "off"
 
 def voice_setting():
-    """Global voice gender: "male", "female", or "" for auto."""
+    """Default voice for customers: "male" (Shakir) or "female" (Salma)."""
     v = (get_setting("voice_gender", "") or "").strip().lower()
-    return v if v in ("male", "female") else ""
+    return v if v in ("male", "female") else "female"
+
+def voice_setting_owner():
+    """Voice for the owner's own chat."""
+    v = (get_setting("voice_gender_owner", "") or "").strip().lower()
+    return v if v in ("male", "female") else "male"
 
 def voice_choice(code, session):
     c = get_client(code) or {}
     pref = (c.get("voice") or "").strip().lower()
     if pref not in ("male", "female"):
-        pref = voice_setting()
+        pref = voice_setting_owner() if code == "owner" else voice_setting()
     seed = code + "|" + str(session)
     h = hashlib.md5(seed.encode("utf-8")).hexdigest()
     if pref in ("male", "female"):
@@ -1241,7 +1246,8 @@ def handle(msg):
             if not args:
                 state = "شغال" if voice_on() else "مقفول"
                 who = {"male": "شاكر (راجل)", "female": "سلمى (ست)"}.get(voice_setting(), "تلقائي")
-                send(chat_id, "الرد الصوتي: " + state + " — الصوت الافتراضي: " + who
+                who_owner = {"male": "شاكر (راجل)", "female": "سلمى (ست)"}.get(voice_setting_owner(), "تلقائي")
+                send(chat_id, "الرد الصوتي: " + state + " — صوت العملاء: " + who + " — صوتك انت: " + who_owner
                      + "\nأقصى مدة فويس: " + str(VOICE_MAX_SECONDS) + " ثانية\n"
                      + "\n/voice male أو /voice female — صوت كل الردود\n"
                      + "/voice on — تشغيل الرد الصوتي\n/voice off — إيقافه\n/voice الكود male|female|auto — صوت نشاط معين")
@@ -1265,6 +1271,18 @@ def handle(msg):
                 else:
                     set_setting("voice_gender", "")
                     send(chat_id, "تمام، الصوت رجع تلقائي.")
+                return
+            if len(args) == 2 and args[0].lower() in ("owner", "مالك"):
+                v = args[1].lower()
+                if v in ("male", "راجل"):
+                    set_setting("voice_gender_owner", "male")
+                    send(chat_id, "تمام، صوتك انت بقى شاكر (راجل).")
+                    return
+                if v in ("female", "ست"):
+                    set_setting("voice_gender_owner", "female")
+                    send(chat_id, "تمام، صوتك انت بقى سلمى (ست).")
+                    return
+                send(chat_id, "اكتب: /voice owner male أو female")
                 return
             c = get_client(args[0])
             if not c:
@@ -1512,7 +1530,7 @@ if __name__ == "__main__":
         edge_ok = "off"
     print("voice tts=" + VOICE_TTS_MODEL, "stt=" + VOICE_STT_MODEL, "max=" + str(VOICE_MAX_SECONDS) + "s",
           "ffmpeg=" + (shutil.which("ffmpeg") or "none"), "voice_switch=" + ("on" if voice_on() else "off"),
-          "voice_gender=" + (voice_setting() or "auto"),
+          "voice_gender=" + voice_setting() + " owner=" + voice_setting_owner(),
           "edge=" + edge_ok, "files=" + ("on" if gen_files else "off"),
           "dev=" + ("on" if (devmode and dev_gh()) else "off"), flush=True)
     load_bindings()
