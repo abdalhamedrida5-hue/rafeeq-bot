@@ -343,8 +343,16 @@ def get_setting(name, default):
 def set_setting(name, value):
     return store_set("rafeeq:setting:" + name, value)
 
+VOICE_WORDS = ("فويس", "بصوت", "voice", "صوتك")
+
+def wants_voice(text):
+    """True when the message itself asks for a voice reply."""
+    t = (text or "").lower()
+    return any(w in t for w in VOICE_WORDS)
+
 def voice_on():
-    return (get_setting("voice", "on") or "on").strip().lower() != "off"
+    """Text replies are the default; voice only after /voice on or a voice request."""
+    return (get_setting("voice", "off") or "off").strip().lower() != "off"
 
 def voice_setting():
     """Default voice for customers: "male" (Shakir) or "female" (Salma)."""
@@ -911,7 +919,7 @@ def handle_file(chat_id, text, code, client, from_voice, owner_mode):
     print("file out", code, kind, filename, len(data), flush=True)
     note = "الملف جاهز يا معلم 👇" if owner_mode else "اتفضل الملف يا فندم 👇"
     if voice_on():
-        send_reply(chat_id, note, code, str(chat_id), True)
+        send_reply(chat_id, note, code, str(chat_id), voice_on())
     else:
         send(chat_id, note)
     return True
@@ -1400,7 +1408,7 @@ def handle(msg):
             send(chat_id, "معلش، حصلت مشكلة عندي دلوقتي. جرب تاني بعد شوية.")
             return
         print("out", uid, "owner", reply[:160].replace("\n", " "), flush=True)
-        send_reply(chat_id, reply, "owner", str(chat_id), voice_on())
+        send_reply(chat_id, reply, "owner", str(chat_id), voice_on() or wants_voice(text))
         return
 
     code, client = client_for(chat_id)
@@ -1417,7 +1425,7 @@ def handle(msg):
     if not reply:
         reply = "معلش، مش متأكد من الإجابة. هبلغ " + client["owner_name"] + " يرد عليك."
     print("out", uid, code, "esc" if handoff else "noesc", reply[:160].replace("\n", " "), flush=True)
-    send_reply(chat_id, reply, code, str(chat_id), voice_on())
+    send_reply(chat_id, reply, code, str(chat_id), voice_on() or wants_voice(text))
     if handoff:
         targets = [client.get("escalate_to")] if client.get("escalate_to") else []
         if not targets:
