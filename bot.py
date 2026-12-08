@@ -579,12 +579,11 @@ def ask_gemini(key, system, text):
     contents = list(h)
     body = {"system_instruction": {"parts": [{"text": system}]},
             "contents": contents,
-            "generationConfig": {"temperature": 0.8, "maxOutputTokens": 1400,
-                                 "thinkingConfig": {"thinkingBudget": 0}}}
+            "generationConfig": {"temperature": 0.8, "maxOutputTokens": 1400}}
     reply = None
     order = ([GOOD["m"]] if GOOD["m"] else []) + [m for m in MODELS if m != GOOD["m"]]
     for attempt in (0, 1):
-        for model in order:
+        for model in (order if attempt == 0 else order[:2]):
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
             try:
                 data = _gen(url, body)
