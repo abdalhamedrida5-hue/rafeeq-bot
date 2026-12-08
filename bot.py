@@ -1,4 +1,4 @@
-import os, json, time, threading, urllib.request, urllib.error, urllib.parse, secrets, html, html.parser, re, base64, hashlib, shutil, subprocess, wave, io
+import os, json, time, datetime, threading, urllib.request, urllib.error, urllib.parse, secrets, html, html.parser, re, base64, hashlib, shutil, subprocess, wave, io
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
@@ -208,6 +208,96 @@ def mem_block(code, chat_id):
         lines.append("- " + str(ts) + " سأل: " + str(q) + " | رديت: " + str(a)[:120])
     lines.append("استخدم ده لو يفيد، ومتقولش للعميل إنك بتقرا من ذاكرة.")
     return "\n".join(lines)
+
+try:
+    from zoneinfo import ZoneInfo
+    CAIRO_TZ = ZoneInfo("Africa/Cairo")
+except Exception:
+    CAIRO_TZ = None
+
+def _ar_digits(t):
+    return (t or "").translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
+
+def _cairo_now():
+    if CAIRO_TZ is not None:
+        return datetime.datetime.now(CAIRO_TZ)
+    return datetime.datetime.utcnow() + datetime.timedelta(hours=2)
+
+def parse_when(raw):
+    """Read an Arabic time phrase. Returns (epoch or None, remaining text)."""
+    t = _ar_digits(raw or "").strip()
+    t = re.sub(r"^بعد\s+", "", t)
+    m = re.match(r"^(\d{1,3})\s*(دقيقة|دقايق|دقائق|د|m|min)\b\s*(.*)$", t)
+    if m:
+        return time.time() + int(m.group(1)) * 60, m.group(3)
+    m = re.match(r"^(\d{1,2})\s*(ساعة|ساعات|س|h|hr)\b\s*(.*)$", t)
+    if m:
+        return time.time() + int(m.group(1)) * 3600, m.group(3)
+    now = _cairo_now()
+    m = re.match(r"^(بكرة|غدا|غداً)\s*(?:الساعة\s*)?(\d{1,2})(?::(\d{2}))?\s*(.*)$", t)
+    if m:
+        hh, mm = int(m.group(2)), int(m.group(3) or 0)
+        if any(w in (raw or "") for w in ("بالليل", "مساء", "مساءً", "العشاء")) and hh <= 11:
+            hh += 12
+        when = (now + datetime.timedelta(days=1)).replace(hour=hh % 24, minute=mm, second=0, microsecond=0)
+        return when.timestamp(), m.group(4)
+    m = re.match(r"^(?:النهاردة\s*)?(?:الساعة\s*)?(\d{1,2})(?::(\d{2}))?\s*(.*)$", t)
+    if m:
+        hh, mm = int(m.group(1)), int(m.group(2) or 0)
+        # "الساعة ٥" في الكلام العادي معناها ٥ العصر، إلا لو قال الصبح
+        if 1 <= hh <= 7 and not any(w in (raw or "") for w in ("صبح", "فجر", "الفجر", "الصبح")):
+            hh += 12
+        if 0 <= hh <= 23 and 0 <= mm <= 59:
+            when = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            if when.timestamp() <= time.time() + 30:
+                when = when + datetime.timedelta(days=1)
+            return when.timestamp(), m.group(3)
+    return None, (raw or "").strip()
+
+def rem_all():
+    raw = store_get("rafeeq:reminders")
+    try:
+        items = json.loads(raw) if raw else []
+        return items if isinstance(items, list) else []
+    except Exception:
+        return []
+
+def rem_save(items):
+    store_set("rafeeq:reminders", json.dumps(items[-200:], ensure_ascii=False))
+
+def rem_add(chat_id, when, text):
+    items = rem_all()
+    rid = str(int(time.time())) + "-" + str(len(items))
+    items.append({"id": rid, "chat": chat_id, "at": when, "text": text[:300], "done": False})
+    rem_save(items)
+    return rid
+
+def rem_text(chat_id):
+    items = [x for x in rem_all() if not x.get("done") and str(x.get("chat")) == str(chat_id)]
+    items.sort(key=lambda x: x.get("at") or 0)
+    if not items:
+        return "مفيش تذكيرات مسجلة عندك دلوقتي."
+    lines = ["التذكيرات الجاية:"]
+    for x in items[:10]:
+        when = datetime.datetime.fromtimestamp(x.get("at") or 0, CAIRO_TZ) if CAIRO_TZ else datetime.datetime.utcfromtimestamp(x.get("at") or 0)
+        lines.append("• " + when.strftime("%m-%d %H:%M") + " — " + str(x.get("text"))[:80])
+    return "\n".join(lines)
+
+def rem_loop():
+    while True:
+        try:
+            items = rem_all()
+            now = time.time()
+            due = [x for x in items if not x.get("done") and (x.get("at") or 0) <= now]
+            if due:
+                for x in due:
+                    x["done"] = True
+                    send(x.get("chat"), "⏰ تذكير: " + str(x.get("text")))
+                    print("remind sent", x.get("id"), flush=True)
+                rem_save(items)
+        except Exception as e:
+            print("rem loop error", type(e).__name__, flush=True)
+        time.sleep(30)
 
 def deploy_hook():
     """Ask Render to rebuild the service after the bot publishes to main."""
@@ -988,6 +1078,7 @@ def owner_help():
             "/link الكود — لينك النشاط\n/client الكود — تجرب انت وضع النشاط ده\n/client off — رجع لوضعك\n/reset — امسح المحادثة\n"
             "/voice — الرد الصوتي (on/off)، والصوت الافتراضي (/voice male|female)، وصوت كل نشاط\n"
             "/dev الطلب — وضع التطوير (تعديل مجرب، وبعدين deploy yes أو deploy no)\n"
+            "فكرني بعد ٣٠ دقيقة ... / فكرني الساعة ٥ ... /tasks — تذكيراتك\n"
             "الملفات: اطلب \"اعملي ميزانية إكسل\" أو \"عرض سعر PDF\" وأنا أجهزه وأبعته ملف.")
 
 def pending_clients():
@@ -1530,6 +1621,23 @@ def handle(msg):
             bare = bare_owner_command(low)
             if bare:
                 low = bare
+        if low.startswith("/remind") or low.startswith("فكرني") or low.startswith("/tasks") or low.startswith("تذكيرات"):
+            arg = re.sub(r"^(/remind|/tasks|فكرني|تذكيرات)\s*", "", low).strip()
+            if not arg or low.startswith("/tasks") or low.startswith("تذكيرات"):
+                send(chat_id, rem_text(chat_id))
+                return
+            when, rest = parse_when(arg)
+            if not when:
+                send(chat_id, "اكتب الوقت الأول: فكرني بعد ٣٠ دقيقة ... أو فكرني الساعة ٥ ... أو فكرني بكرة ٩ ...")
+                return
+            if not rest.strip():
+                send(chat_id, "فاضل إيه أفكرك بيه؟ اكتب: فكرني بعد ساعة اتصل بمحمد")
+                return
+            rem_add(chat_id, when, rest.strip())
+            stamp = datetime.datetime.fromtimestamp(when, CAIRO_TZ) if CAIRO_TZ else datetime.datetime.utcfromtimestamp(when)
+            send(chat_id, "تمام، هفكرك " + stamp.strftime("%m-%d الساعة %H:%M") + ": " + rest.strip()[:120])
+            print("remind added", chat_id, stamp.strftime("%Y-%m-%d %H:%M"), flush=True)
+            return
         if low.startswith("/clients"):
             lines = ["الأنشطة المسجلة:"]
             for code, c in all_clients().items():
@@ -1897,4 +2005,5 @@ if __name__ == "__main__":
     refresh_dynamic()
     threading.Thread(target=setup_profile, daemon=True).start()
     threading.Thread(target=poll, daemon=True).start()
+    threading.Thread(target=rem_loop, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), H).serve_forever()
