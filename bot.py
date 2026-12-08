@@ -26,8 +26,12 @@ DYNAMIC = {}
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "https://rafeeq-bot.onrender.com")
 VOICE_MAX_SECONDS = int(os.environ.get("VOICE_MAX_SECONDS") or "60")
 VOICE_TTS_MODEL = os.environ.get("VOICE_TTS_MODEL") or "gemini-3.8-flash-lite-tts"
+VOICE_TTS_MODELS = []
+for _m in ["gemini-3.8-flash-tts", VOICE_TTS_MODEL, "gemini-3.8-flash-lite-tts"]:
+    if _m and _m not in VOICE_TTS_MODELS:
+        VOICE_TTS_MODELS.append(_m)
 VOICE_STT_MODEL = os.environ.get("VOICE_STT_MODEL") or "gemini-3.5-transcribe"
-VOICES = {"female": ["Kore", "Aoede"], "male": ["Charon", "Orus"]}
+VOICES = {"female": ["Kore", "Aoede"], "male": ["Achird"]}
 VOICE_EDGE = {"female": "ar-EG-SalmaNeural", "male": "ar-EG-ShakirNeural"}
 VOICE_EDGE_VARY = [("+0%", "+0Hz"), ("-6%", "-3Hz"), ("+8%", "+3Hz")]
 EDGE = {"fails": 0, "until": 0}
@@ -406,31 +410,38 @@ def stt(audio, mime="audio/ogg"):
                 break
     return None
 
-def tts_pcm(text, voice):
-    body = {"contents": [{"parts": [{"text": text}]}],
+def tts_style(gender):
+    # Owner picked the plain variant: no style instruction is sent to Gemini TTS.
+    # Gemini reads an Arabic instruction aloud, and the Egyptian dialect already
+    # comes from the reply text itself (the system prompt writes Cairene colloquial).
+    return ""
+
+def tts_pcm(text, voice, style=""):
+    body = {"contents": [{"parts": [{"text": (style + text) if style else text}]}],
             "generationConfig": {"responseModalities": ["AUDIO"],
                                  "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}}}
-    url = "https://generativelanguage.googleapis.com/v1beta/models/" + VOICE_TTS_MODEL + ":generateContent?key=" + GEMINI_KEY
     last = None
-    for attempt in range(3):
-        try:
-            data = call(url, body, timeout=120)
-            part = data["candidates"][0]["content"]["parts"][0]
-            return base64.b64decode(part["inlineData"]["data"])
-        except urllib.error.HTTPError as e:
-            last = e
-            print("tts HTTP", e.code, "attempt", attempt + 1, flush=True)
-            if e.code in (429, 500, 503) and attempt < 2:
-                time.sleep(2 + attempt * 2)
-                continue
-            raise
-        except Exception as e:
-            last = e
-            print("tts error", type(e).__name__, flush=True)
-            if attempt < 2:
-                time.sleep(1.5)
-                continue
-            raise
+    for model in VOICE_TTS_MODELS:
+        url = ("https://generativelanguage.googleapis.com/v1beta/models/" + model
+               + ":generateContent?key=" + GEMINI_KEY)
+        for attempt in range(2):
+            try:
+                data = call(url, body, timeout=120)
+                part = data["candidates"][0]["content"]["parts"][0]
+                return base64.b64decode(part["inlineData"]["data"]), model
+            except urllib.error.HTTPError as e:
+                last = e
+                print("tts HTTP", e.code, model, flush=True)
+                if e.code in (429, 404, 400):
+                    break
+                if attempt == 0:
+                    time.sleep(2)
+                    continue
+                break
+            except Exception as e:
+                last = e
+                print("tts error", type(e).__name__, model, flush=True)
+                break
     if last:
         raise last
     raise RuntimeError("tts failed")
@@ -519,6 +530,16 @@ def mp3_to_ogg(data):
                 pass
 
 def tts_voice_note(text, code, session):
+    gender, _h = voice_choice(code, session)
+    gvoice = pick_voice(code, session)
+    try:
+        pcm, gmodel = tts_pcm(text, gvoice, tts_style(gender))
+        ogg = wav_to_ogg(pcm_wav(pcm))
+        if ogg:
+            return ("ogg", ogg, "audio/ogg"), "gemini:" + gmodel + ":" + gvoice
+        print("gemini tts empty", flush=True)
+    except Exception as e:
+        print("gemini tts error", type(e).__name__, flush=True)
     voice, rate, pitch = pick_edge(code, session)
     if time.time() >= EDGE["until"]:
         for attempt in range(2):
@@ -528,8 +549,8 @@ def tts_voice_note(text, code, session):
                     ogg = mp3_to_ogg(mp3)
                     EDGE["fails"] = 0
                     if ogg:
-                        return ("ogg", ogg, "audio/ogg"), voice
-                    return ("mp3", mp3, "audio/mpeg"), voice
+                        return ("ogg", ogg, "audio/ogg"), "edge:" + voice
+                    return ("mp3", mp3, "audio/mpeg"), "edge:" + voice
                 print("edge tts empty", "attempt", attempt + 1, flush=True)
             except Exception as e:
                 print("edge tts error", type(e).__name__, "attempt", attempt + 1, flush=True)
@@ -538,17 +559,6 @@ def tts_voice_note(text, code, session):
         if EDGE["fails"] >= 3:
             EDGE["until"] = time.time() + 600
             print("edge tts paused 10m after", EDGE["fails"], "fails", flush=True)
-    gvoice = pick_voice(code, session)
-    try:
-        wav = pcm_wav(tts_pcm(text, gvoice))
-        ogg = wav_to_ogg(wav)
-        if ogg:
-            return ("ogg", ogg, "audio/ogg"), gvoice
-        mp3 = wav_to_mp3(wav)
-        if mp3:
-            return ("mp3", mp3, "audio/mpeg"), gvoice
-    except Exception as e:
-        print("gemini tts error", type(e).__name__, flush=True)
     return None, voice
 
 def tg_upload(chat_id, method, field, filename, mime, data, caption=None):
@@ -1534,6 +1544,7 @@ if __name__ == "__main__":
     print("voice tts=" + VOICE_TTS_MODEL, "stt=" + VOICE_STT_MODEL, "max=" + str(VOICE_MAX_SECONDS) + "s",
           "ffmpeg=" + (shutil.which("ffmpeg") or "none"), "voice_switch=" + ("on" if voice_on() else "off"),
           "voice_gender=" + voice_setting() + " owner=" + voice_setting_owner(),
+          "tts_models=" + ",".join(VOICE_TTS_MODELS), "tts_first=" + pick_voice("owner", "1"),
           "edge=" + edge_ok, "files=" + ("on" if gen_files else "off"),
           "dev=" + ("on" if (devmode and dev_gh()) else "off"), flush=True)
     load_bindings()
