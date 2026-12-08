@@ -642,6 +642,272 @@ def ask_gemini_media(system, question, mime, data):
             print("media", model, type(e).__name__, flush=True)
     return None
 
+# ================= Word: قراءة وتعديل =================
+DOCX_MAX_BYTES = 600 * 1024
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+DOCX_OPS = """التعديلات المسموحة (اختار اللي يناسب الطلب):
+{"op":"replace_text","find":"النص القديم","to":"النص الجديد"}
+{"op":"append_paragraph","text":"فقرة جديدة في آخر المستند"}
+{"op":"insert_after","after":"جملة موجودة","text":"فقرة جديدة بعدها"}
+{"op":"delete_paragraph","contains":"جملة في الفقرة اللي تتشال"}
+{"op":"add_table_row","table":1,"values":["خانة","خانة"]}"""
+DOCX_SYS = ("أنت محرر مستندات Word محترف. حوّل طلب المستخدم لمصفوفة JSON بس من غير أي كلام تاني، "
+            "كل عنصر عملية واحدة من العمليات المسموحة. رجّع [] لو مفيش تعديل واضح.\n\n" + DOCX_OPS)
+
+
+def docx_kind(filename, mime):
+    n = (filename or "").lower()
+    m = (mime or "").lower()
+    if n.endswith(".docx") or "wordprocessingml" in m:
+        return "docx"
+    return ""
+
+
+def docx_open(blob):
+    from docx import Document
+    return Document(io.BytesIO(blob))
+
+
+def docx_text(doc, limit=6000):
+    parts = []
+    for p in doc.paragraphs:
+        t = (p.text or "").strip()
+        if t:
+            parts.append(t)
+    for tb in doc.tables:
+        for row in tb.rows:
+            cells = [(c.text or "").strip() for c in row.cells]
+            if any(cells):
+                parts.append(" | ".join(cells))
+    return "\n".join(parts)[:limit]
+
+
+def docx_preview(doc, lines=14):
+    txt = docx_text(doc, 4000).splitlines()
+    head = "\n".join(txt[:lines])
+    more = "" if len(txt) <= lines else "\n... وفي " + str(len(txt) - lines) + " سطر كمان"
+    return "المستند فيه " + str(len(doc.paragraphs)) + " فقرة و" + str(len(doc.tables)) + " جدول.\n" + head + more
+
+
+def _para_replace(p, find, to):
+    if find not in (p.text or ""):
+        return False
+    new = (p.text or "").replace(find, to)
+    if p.runs:
+        p.runs[0].text = new
+        for r in p.runs[1:]:
+            r.text = ""
+    else:
+        p.add_run(new)
+    return True
+
+
+def _all_paragraphs(doc):
+    out = list(doc.paragraphs)
+    for tb in doc.tables:
+        for row in tb.rows:
+            for cell in row.cells:
+                out.extend(list(cell.paragraphs))
+    return out
+
+
+def docx_apply(doc, ops):
+    done, bad = [], []
+    for op in (ops or [])[:12]:
+        if not isinstance(op, dict):
+            continue
+        k = str(op.get("op") or "").strip()
+        try:
+            if k == "replace_text":
+                find = str(op.get("find") or "")
+                to = str(op.get("to") if op.get("to") is not None else "")
+                if not find:
+                    bad.append("replace_text")
+                    continue
+                n = 0
+                for p in _all_paragraphs(doc):
+                    if _para_replace(p, find, to):
+                        n += 1
+                if n:
+                    done.append("استبدال " + str(n) + " مرة")
+                else:
+                    bad.append("مالقيتش: " + find[:24])
+            elif k == "append_paragraph":
+                txt = str(op.get("text") or "").strip()
+                if not txt:
+                    bad.append("append_paragraph")
+                    continue
+                doc.add_paragraph(txt)
+                done.append("فقرة جديدة في الآخر")
+            elif k == "insert_after":
+                anchor = str(op.get("after") or "").strip()
+                txt = str(op.get("text") or "").strip()
+                if not anchor or not txt:
+                    bad.append("insert_after")
+                    continue
+                hit = None
+                for p in _all_paragraphs(doc):
+                    if anchor in (p.text or ""):
+                        hit = p
+                        break
+                if hit is None:
+                    bad.append("مالقيتش: " + anchor[:24])
+                    continue
+                newp = hit.insert_paragraph_before(txt)
+                hit._element.addnext(newp._element)
+                done.append("فقرة بعد: " + anchor[:24])
+            elif k == "delete_paragraph":
+                needle = str(op.get("contains") or "").strip()
+                if not needle:
+                    bad.append("delete_paragraph")
+                    continue
+                n = 0
+                for p in list(doc.paragraphs):
+                    if needle in (p.text or ""):
+                        p._element.getparent().remove(p._element)
+                        n += 1
+                if n:
+                    done.append("مسح " + str(n) + " فقرة")
+                else:
+                    bad.append("مالقيتش: " + needle[:24])
+            elif k == "add_table_row":
+                i = int(op.get("table") or 1) - 1
+                vals = [("" if v is None else str(v)) for v in (op.get("values") or [])]
+                if i < 0 or i >= len(doc.tables) or not vals:
+                    bad.append("add_table_row")
+                    continue
+                tb = doc.tables[i]
+                row = tb.add_row()
+                for j, v in enumerate(vals):
+                    if j < len(row.cells):
+                        row.cells[j].text = v
+                done.append("صف جديد في الجدول " + str(i + 1))
+            else:
+                bad.append(k or "?")
+        except Exception as e:
+            print("docx op error", k, type(e).__name__, str(e)[:60], flush=True)
+            bad.append(k or "?")
+    return done, bad
+
+
+def docx_key(chat_id):
+    return "rafeeq:doc:" + str(chat_id)
+
+
+def docx_save(chat_id, name, blob):
+    payload = json.dumps({"name": name, "t": int(time.time()), "b64": base64.b64encode(blob).decode()})
+    try:
+        store_set(docx_key(chat_id), payload)
+        return True
+    except Exception as e:
+        print("docx save error", type(e).__name__, str(e)[:60], flush=True)
+        return False
+
+
+def docx_load(chat_id):
+    raw = store_get(docx_key(chat_id))
+    if not raw:
+        return None, ""
+    try:
+        got = json.loads(raw)
+    except Exception:
+        return None, ""
+    if not isinstance(got, dict):
+        return None, ""
+    if int(time.time()) - int(got.get("t") or 0) > SHEET_TTL:
+        return None, ""
+    try:
+        blob = base64.b64decode(got.get("b64") or "")
+        return docx_open(blob), (got.get("name") or "document.docx")
+    except Exception as e:
+        print("docx load error", type(e).__name__, flush=True)
+        return None, ""
+
+
+def docx_clear(chat_id):
+    try:
+        store_del(docx_key(chat_id))
+    except Exception:
+        pass
+
+
+def docx_edit(doc, name, question, code, session, want_voice, chat_id):
+    body = docx_text(doc, 5000)
+    nt = len(doc.tables)
+    prompt = ("المستند فيه " + str(nt) + " جدول (ترقيمها يبدأ من 1).\nنص المستند الحالي:\n" + body
+              + "\n\nطلب المستخدم: " + str(question or "")[:600])
+    text = ask_once(DOCX_SYS, prompt, temperature=0.1, max_tokens=800)
+    ops = _json_list(text) if text else None
+    if ops is None:
+        text2 = ask_once(DOCX_SYS, prompt + "\n\nمهم: رجّع مصفوفة JSON بس زي [{\"op\":...}] من غير أي كلام.",
+                         temperature=0.1, max_tokens=800)
+        ops = _json_list(text2) if text2 else None
+    if ops is None:
+        send_reply(chat_id, "معلش، مقدرتش أفهم التعديل. قولي مثلًا: «غيّر اسم العميل لـ أحمد» أو «ضيف فقرة عن مدة التنفيذ».", code, session, want_voice)
+        return False
+    if not ops:
+        send_reply(chat_id, "مش لاقي تعديل واضح في كلامك للمستند. قولي عايز أغيّر إيه بالظبط.", code, session, want_voice)
+        return False
+    done, bad = docx_apply(doc, ops)
+    if not done:
+        send_reply(chat_id, "حاولت أنفذ بس مالقيتش اللي طلبته جوّه المستند. قولي الجملة اللي عايز تعدلها زي ما هي مكتوبة.", code, session, want_voice)
+        return False
+    out = io.BytesIO()
+    doc.save(out)
+    data = out.getvalue()
+    fn = name if str(name).lower().endswith(".docx") else (os.path.splitext(str(name))[0] or "document") + ".docx"
+    try:
+        tg_upload(chat_id, "sendDocument", "document", fn, DOCX_MIME, data, caption="تم التعديل ✅")
+    except Exception as e:
+        print("docx send error", type(e).__name__, flush=True)
+        send(chat_id, "نفذت التعديل بس مش قادر أبعت الملف. جرب تاني.")
+        return False
+    if len(data) <= DOCX_MAX_BYTES:
+        docx_save(chat_id, fn, data)
+    else:
+        docx_clear(chat_id)
+    lines = ["تم ✅ " + "، ".join(done[:6])]
+    if bad:
+        lines.append("اللي مقدرتش أنفذه: " + "، ".join([str(b) for b in bad[:4]]))
+    lines.append("")
+    lines.append("تحب أعدل حاجة تانية؟ لو خلصت قولي «خلاص».")
+    send_reply(chat_id, "\n".join(lines), code, session, want_voice)
+    print("docx out", code, fn, len(data), "ops=" + str(len(done)), flush=True)
+    return True
+
+
+def docx_in(chat_id, code, system, session, filename, blob, caption, want_voice):
+    if len(blob) > DOCX_MAX_BYTES:
+        send(chat_id, "الملف كبير عليّ شوية. ابعته أصغر، أو ابعته ومعاه الأمر في نفس الرسالة.")
+        return
+    try:
+        doc = docx_open(blob)
+    except Exception as e:
+        print("docx open error", type(e).__name__, flush=True)
+        send(chat_id, "معلش، مش قادر أفتح الملف ده. اتأكد إنه Word بصيغة docx وابعته تاني.")
+        return
+    name = filename or "document.docx"
+    print("docx in", code, name, len(blob), "paras", len(doc.paragraphs), flush=True)
+    cap = (caption or "").strip()
+    read_words = ("لخص", "ملخص", "اقرا", "اقرأ", "كام", "ايه", "إيه", "اشرح", "قولي", "فيه ايه", "؟", "?")
+    if cap and len(cap) > 3 and any(w in cap for w in read_words):
+        body = docx_text(doc, 6000)
+        ans = ask_once(system, "ده نص مستند Word اسمه " + name + ":\n\n" + body + "\n\nسؤال المستخدم: " + cap, 0.4, 700)
+        if not ans:
+            send(chat_id, "معلش، مقدرتش أقرا المستند دلوقتي. جرب تاني بعد شوية.")
+            return
+        print("docx read", code, name, ans[:100].replace("\n", " "), flush=True)
+        send_reply(chat_id, ans, code, session, want_voice)
+        return
+    if cap and len(cap) > 3:
+        docx_edit(doc, name, cap, code, session, want_voice, chat_id)
+        return
+    if not docx_save(chat_id, name, blob):
+        send(chat_id, "الملف كبير على الذاكرة عندي. ابعته تاني ومعاه الأمر في نفس الرسالة.")
+        return
+    send_reply(chat_id, "وصلني المستند: " + name + "\n" + docx_preview(doc) + "\n\nقولي عايز أعدل إيه وأنا أبعتهولك.", code, session, want_voice)
+
+
 # ================= حاسبة وترجمة وتواريخ فورية =================
 MONTHS_AR = {"يناير": 1, "فبراير": 2, "مارس": 3, "ابريل": 4, "أبريل": 4, "مايو": 5, "يونيو": 6,
              "يوليو": 7, "اغسطس": 8, "أغسطس": 8, "سبتمبر": 9, "اكتوبر": 10, "أكتوبر": 10,
@@ -1147,13 +1413,24 @@ def _json_list(text):
     t = (text or "").strip()
     t = re.sub(r"```(?:json)?", "", t).strip()
     i, j = t.find("["), t.rfind("]")
-    if i < 0 or j <= i:
-        return None
-    try:
-        got = json.loads(t[i:j + 1])
-    except Exception:
-        return None
-    return got if isinstance(got, list) else None
+    if 0 <= i < j:
+        try:
+            got = json.loads(t[i:j + 1])
+            if isinstance(got, list):
+                return got
+        except Exception:
+            pass
+    i, j = t.find("{"), t.rfind("}")
+    if 0 <= i < j:
+        try:
+            got = json.loads(t[i:j + 1])
+            if isinstance(got, dict):
+                return [got]
+            if isinstance(got, list):
+                return got
+        except Exception:
+            pass
+    return None
 
 
 def sheet_plan(question, preview):
@@ -1727,6 +2004,8 @@ def owner_help():
             "فكرني بعد ٣٠ دقيقة ... / فكرني الساعة ٥ ... /tasks — تذكيراتك\n"
             "الملفات: اطلب \"اعملي ميزانية إكسل\" أو \"عرض سعر PDF\" وأنا أجهزه وأبعته ملف.\n"
             "شيت جاهز: ابعته xlsx أو csv وقولي التعديل (ضيف عمود، رتّب، امسح صف) وأبعتهولك معدّل.\n"
+            "ملف Word: ابعته docx وقولي التعديل (غيّر نص، ضيف فقرة، امسح فقرة) وأبعتهولك.\n"
+            "حساب وعملات وتواريخ وترجمة: «احسب 12*7»، «٢٠٠ دولار بكام جنيه»، «بعد ٤٥ يوم يبقى كام»، «ترجم ...».\n"
             "صور وPDF: ابعتها وأنا أقراها وأطلعلك اللي فيها.")
 
 def pending_clients():
@@ -2036,6 +2315,8 @@ def dev_read_files():
     return files
 
 def dev_prepare(chat_id, request):
+    if not dev_guard(chat_id, "prepare"):
+        return
     try:
         files = dev_read_files()
         result = devmode.stage(request, files, BASE, dev_gen, dev_review, dev_gh(), dev_day())
@@ -2057,7 +2338,21 @@ def dev_prepare(chat_id, request):
     send(chat_id, devmode.describe(result))
     print("dev staged", result["id"], "ready", result["ready"], "onbranch", result["staged"], flush=True)
 
+def is_owner_chat(chat_id):
+    """المالك بس هو اللي يقدر يستخدم وضع التطوير أو ينشر."""
+    return str(chat_id) in OWNER_IDS
+
+
+def dev_guard(chat_id, where):
+    if is_owner_chat(chat_id):
+        return True
+    print("dev refused non-owner", where, str(chat_id), flush=True)
+    return False
+
+
 def handle_dev(chat_id, text):
+    if not dev_guard(chat_id, "dev"):
+        return
     if not devmode:
         send(chat_id, "وضع التطوير مش متحمّل على السيرفر ده.")
         return
@@ -2116,6 +2411,8 @@ def handle_dev(chat_id, text):
     threading.Thread(target=dev_prepare, args=(chat_id, arg), daemon=True).start()
 
 def handle_deploy(chat_id, text):
+    if not dev_guard(chat_id, "deploy"):
+        return
     if not devmode:
         send(chat_id, "وضع التطوير مش متحمّل على السيرفر ده.")
         return
@@ -2141,6 +2438,9 @@ def handle_deploy(chat_id, text):
     gh = dev_gh()
     if gh is None:
         send(chat_id, "محتاج توكن جيت هاب عشان أنشر. قول لإنستنكت يضيفه وأنا أنفذ على طول.")
+        return
+    if not is_owner_chat(chat_id):
+        print("dev publish refused non-owner", str(chat_id), flush=True)
         return
     try:
         rep = devmode.publish(pending, gh)
@@ -2199,6 +2499,21 @@ def handle(msg):
     if not text:
         photo = msg.get("photo") or []
         doc = msg.get("document") or {}
+        dkind = docx_kind(doc.get("file_name"), doc.get("mime_type")) if doc else ""
+        if dkind:
+            print("docx upload", uid, str(doc.get("file_name") or "")[:40], flush=True)
+            try:
+                dblob = tg_download(doc.get("file_id"))
+            except Exception as e:
+                print("docx download error", type(e).__name__, flush=True)
+                send(chat_id, "معلش، مش قادر أنزّل الملف. جرب تبعته تاني.")
+                return
+            dcode, dsystem = resolve_ctx(chat_id, owner)
+            if not dcode:
+                return
+            dcap = msg.get("caption") or ""
+            docx_in(chat_id, dcode, dsystem, str(chat_id), str(doc.get("file_name") or ""), dblob, dcap, voice_on() or wants_voice(dcap))
+            return
         skind = sheet_kind(doc.get("file_name"), doc.get("mime_type")) if doc else ""
         if skind:
             print("sheet upload", uid, skind, str(doc.get("file_name") or "")[:40], flush=True)
@@ -2266,6 +2581,20 @@ def handle(msg):
                 return
             print("sheet ask", scode, text[:80].replace("\n", " "), flush=True)
             sheet_edit(sh, text, scode, str(chat_id), svoice, chat_id)
+            return
+        ddoc, dname = docx_load(chat_id)
+        if ddoc is not None:
+            low = text.strip().lower()
+            dcode, dsystem = resolve_ctx(chat_id, owner)
+            if not dcode:
+                return
+            dvoice = voice_on() or wants_voice(text)
+            if low in ("خلاص", "خلصت", "تم", "تمام كده", "مش عايز", "بلاش", "شكرا", "شكراً"):
+                docx_clear(chat_id)
+                send_reply(chat_id, "تمام، قفلت المستند. لو حبيت تعدل فيه تاني ابعتهولي من الأول.", dcode, str(chat_id), dvoice)
+                return
+            print("docx ask", dcode, text[:80].replace("\n", " "), flush=True)
+            docx_edit(ddoc, dname, text, dcode, str(chat_id), dvoice, chat_id)
             return
 
     if text.startswith("/start"):
