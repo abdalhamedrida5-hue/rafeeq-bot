@@ -1,0 +1,1275 @@
+"""رفيق — الموقع: تسجيل دخول Google + لوحة العميل + لوحة الإدارة.
+
+بيتركب على نفس سيرفر bot.py (stdlib HTTP) عن طريق webapp.handle(...).
+مفيش أي مكتبة خارجية غير pg8000 (اتصال Postgres على Neon).
+"""
+import os
+import sys
+import json
+import hmac
+import time
+import html
+import secrets
+import hashlib
+import threading
+import traceback
+import urllib.parse
+import urllib.request
+
+CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+SECRET = os.environ.get("SESSION_SECRET", "").strip()
+DBURL = (os.environ.get("DATABASE_URL") or os.environ.get("NEON_DATABASE_URL") or "").strip()
+OWNERS = {e.strip().lower() for e in os.environ.get("OWNER_EMAILS", "abdalhamedrida5@gmail.com").split(",") if e.strip()}
+PUBLIC = (os.environ.get("PUBLIC_URL") or "https://rafeeq-bot.onrender.com").rstrip("/")
+COOKIE = "rfq_sess"
+CSRF = "rfq_csrf"
+SESSION_DAYS = 30
+APP_NAME = "رفيق"
+PW_AUTH = (os.environ.get("ENABLE_PASSWORD_AUTH", "0").strip() in ("1", "true", "yes", "on"))
+
+PLAN_AR = {"free": "مجاني", "monthly": "شهري", "yearly": "سنوي"}
+PLAN_PRICE = {"monthly": 249, "yearly": 2490}
+PLAN_DAYS = {"monthly": 30, "yearly": 365}
+PLAN_LIMIT = {"free": {"chat": 10, "tools": 1}, "monthly": {"chat": 200, "tools": 100}, "yearly": {"chat": 200, "tools": 100}}
+
+# الأصول المسموح بفحصها أمنياً (أصول صاحب البوت فقط)
+OWNER_ASSETS = {"rafeeq-bot.onrender.com", "black-wall.onrender.com", "abdalhamedrida5-hue.github.io"}
+
+_ASK = None
+_DB_ERR = {"msg": "", "at": 0}
+
+
+def ensure_pw_schema():
+    """Idempotent: makes room for email/password accounts (inert while ENABLE_PASSWORD_AUTH is off)."""
+    if not DBURL:
+        return
+    for stmt in (
+        "ALTER TABLE users ALTER COLUMN google_sub DROP NOT NULL",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT",
+        "CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_uniq ON users (lower(email))",
+    ):
+        try:
+            q(stmt)
+        except Exception as e:
+            print("schema:", stmt[:40], type(e).__name__, str(e)[:100], flush=True)
+
+
+def init(ask_once=None, public_url=None):
+    global _ASK, PUBLIC
+    if ask_once:
+        _ASK = ask_once
+    if public_url:
+        PUBLIC = public_url.rstrip("/")
+    threading.Thread(target=ensure_pw_schema, daemon=True).start()
+
+
+# ---------------------------------------------------------------- قاعدة البيانات
+def _db():
+    import ssl
+    import pg8000.dbapi as pgdb
+    u = urllib.parse.urlparse(DBURL)
+    ctx = ssl.create_default_context()
+    return pgdb.connect(
+        user=urllib.parse.unquote(u.username or ""),
+        password=urllib.parse.unquote(u.password or ""),
+        host=u.hostname or "localhost",
+        port=u.port or 5432,
+        database=(u.path or "/neondb").lstrip("/"),
+        ssl_context=ctx,
+        timeout=15,
+    )
+
+
+_TL = threading.local()
+
+
+def _conn():
+    c = getattr(_TL, "c", None)
+    if c is not None:
+        try:
+            cur = c.cursor()
+            cur.execute("SELECT 1")
+            cur.close()
+            return c
+        except Exception:
+            try:
+                c.close()
+            except Exception:
+                pass
+            _TL.c = None
+    c = _db()
+    _TL.c = c
+    return c
+
+
+def q(sql, params=()):
+    c = _conn()
+    cur = c.cursor()
+    try:
+        cur.execute(sql, params)
+        rows = [list(r) for r in cur.fetchall()] if cur.description else []
+        c.commit()
+        return rows
+    finally:
+        cur.close()
+
+
+def q1(sql, params=()):
+    rows = q(sql, params)
+    return rows[0] if rows else None
+
+
+def db_ok():
+    if not DBURL:
+        return False, "DATABASE_URL مش متظبط"
+    try:
+        q1("SELECT 1")
+        return True, ""
+    except Exception as e:
+        _DB_ERR["msg"] = type(e).__name__ + ": " + str(e)[:180]
+        _DB_ERR["at"] = int(time.time())
+        return False, _DB_ERR["msg"]
+
+
+# ---------------------------------------------------------------- جلسة
+def _sign(payload):
+    return hmac.new(SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()[:40]
+
+
+def make_session(uid):
+    exp = int(time.time()) + SESSION_DAYS * 86400
+    body = str(uid) + "." + str(exp)
+    return body + "." + _sign(body)
+
+
+def read_session(tok):
+    try:
+        uid, exp, sig = (tok or "").split(".")
+        if _sign(uid + "." + exp) != sig:
+            return None
+        if int(exp) < time.time():
+            return None
+        return int(uid)
+    except Exception:
+        return None
+
+
+def cookies(h):
+    out = {}
+    raw = h.headers.get("Cookie") or ""
+    for part in raw.split(";"):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+def current_user(h):
+    ck = cookies(h)
+    uid = read_session(ck.get(COOKIE))
+    if not uid:
+        return None
+    try:
+        r = q1("SELECT id,email,name,picture,is_admin,status,plan,plan_expires_at FROM users WHERE id=%s", (uid,))
+    except Exception:
+        return None
+    if not r:
+        return None
+    u = {"id": r[0], "email": r[1], "name": r[2], "picture": r[3], "is_admin": bool(r[4]),
+         "status": r[5], "plan": r[6], "exp": r[7]}
+    if u["status"] != "active":
+        return None
+    if u["plan"] in ("monthly", "yearly") and u["exp"] and u["exp"].timestamp() < time.time():
+        u["plan"] = "free"
+    return u
+
+
+def is_admin(u):
+    return bool(u) and (u["is_admin"] or (u["email"] or "").lower() in OWNERS)
+
+
+def usage_today(uid):
+    try:
+        r = q1("SELECT count(*) FROM usage_events WHERE user_id=%s AND created_at >= date_trunc('day', now())", (uid,))
+        return int(r[0]) if r else 0
+    except Exception:
+        return 0
+
+
+def log_event(uid, kind, detail=""):
+    try:
+        q("INSERT INTO usage_events (user_id,kind,detail) VALUES (%s,%s,%s)", (uid, kind, detail[:300]))
+    except Exception:
+        pass
+
+
+def audit(actor, action, target="", detail=None):
+    try:
+        q("INSERT INTO audit_log (actor,action,target,detail) VALUES (%s,%s,%s,%s)",
+          (actor, action, target, json.dumps(detail or {}, ensure_ascii=False)))
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------- تحقق Google
+_JWKS = {"at": 0}
+
+
+def verify_id_token(tok):
+    if not CLIENT_ID:
+        return None, "GOOGLE_CLIENT_ID مش متظبط"
+    url = "https://oauth2.googleapis.com/tokeninfo?id_token=" + urllib.parse.quote(tok)
+    try:
+        with urllib.request.urlopen(url, timeout=15) as r:
+            d = json.loads(r.read().decode("utf-8"))
+    except Exception as e:
+        return None, "التوكن مش مقبول (" + type(e).__name__ + ")"
+    if d.get("aud") != CLIENT_ID:
+        return None, "التوكن مش بتاع التطبيق ده"
+    if d.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
+        return None, "مصدر التوكن غير معروف"
+    try:
+        if int(d.get("exp", 0)) < int(time.time()) - 60:
+            return None, "التوكن منتهي"
+    except Exception:
+        return None, "توكن غير صالح"
+    if str(d.get("email_verified", "")).lower() not in ("true", "1"):
+        return None, "الإيميل مش موثق عند Google"
+    if not d.get("sub") or not d.get("email"):
+        return None, "بيانات الحساب ناقصة"
+    return d, ""
+
+
+def upsert_user(d):
+    email = d["email"].lower()
+    admin = email in OWNERS
+    row = q1("SELECT id,is_admin FROM users WHERE google_sub=%s", (d["sub"],))
+    if row:
+        q("UPDATE users SET email=%s,name=%s,picture=%s,last_seen_at=now(),is_admin=(is_admin OR %s) WHERE id=%s",
+          (email, d.get("name") or "", d.get("picture") or "", admin, row[0]))
+        return row[0], bool(row[1]) or admin
+    row = q1("SELECT id,is_admin FROM users WHERE lower(email)=%s", (email,))
+    if row:
+        q("UPDATE users SET google_sub=%s,name=%s,picture=%s,last_seen_at=now(),is_admin=(is_admin OR %s) WHERE id=%s",
+          (d["sub"], d.get("name") or "", d.get("picture") or "", admin, row[0]))
+        return row[0], bool(row[1]) or admin
+    row = q1("INSERT INTO users (google_sub,email,name,picture,is_admin,last_seen_at) VALUES (%s,%s,%s,%s,%s,now()) RETURNING id",
+             (d["sub"], email, d.get("name") or "", d.get("picture") or "", admin))
+    audit(email, "signup", email, {"via": "google"})
+    return row[0], admin
+
+
+# ---------------------------------------------------------------- HTML
+CSS = """
+*{box-sizing:border-box}body{margin:0;background:#0b0f14;color:#e6edf3;font-family:system-ui,-apple-system,'Segoe UI',Tahoma,sans-serif;line-height:1.7}
+a{color:#58a6ff;text-decoration:none}a:hover{text-decoration:underline}
+.wrap{max-width:920px;margin:0 auto;padding:14px}
+@media(max-width:560px){.wrap{padding:10px}header.top{padding:8px 10px;gap:6px}.who{display:none!important}.btn{padding:9px 13px;font-size:14px}.chat{height:240px}.price{font-size:26px}h1{font-size:22px}th,td{padding:6px 4px;font-size:13px}table{display:block;overflow-x:auto;white-space:nowrap}}
+header.top{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 14px;border-bottom:1px solid #1f2937;position:sticky;top:0;background:#0b0f14ee;backdrop-filter:blur(6px);z-index:9}
+.logo{font-weight:700;font-size:20px}.logo span{color:#58a6ff}
+.spacer{flex:1}
+.btn{display:inline-block;background:#238636;color:#fff;border:0;border-radius:10px;padding:11px 18px;font-size:15px;cursor:pointer;font-family:inherit}
+.btn.alt{background:#21262d;border:1px solid #30363d;color:#e6edf3}
+.btn.blue{background:#1f6feb}.btn:disabled{opacity:.55;cursor:default}
+input,textarea,select{width:100%;background:#0d1117;border:1px solid #30363d;color:#e6edf3;border-radius:10px;padding:11px 12px;font-family:inherit;font-size:15px}
+.card{background:#0f151d;border:1px solid #1f2937;border-radius:14px;padding:16px;margin:0 0 14px}
+.grid{display:grid;gap:12px;grid-template-columns:1fr}
+@media(min-width:760px){.grid.two{grid-template-columns:1fr 1fr}.grid.three{grid-template-columns:repeat(3,1fr)}}
+h1{font-size:26px;margin:8px 0 6px}h2{font-size:19px;margin:0 0 10px}h3{font-size:16px;margin:0 0 6px}
+.muted{color:#8b949e;font-size:14px}
+.badge{display:inline-block;font-size:12px;padding:3px 9px;border-radius:999px;background:#1f2937;color:#9ecbff;border:1px solid #30363d}
+.badge.ok{background:#12351f;color:#7ee787;border-color:#238636}
+.badge.warn{background:#3d2b00;color:#e3b341;border-color:#9e6a03}
+.price{font-size:30px;font-weight:700}.price small{font-size:14px;font-weight:400;color:#8b949e}
+.chat{height:320px;overflow:auto;background:#0b0f14;border:1px solid #1f2937;border-radius:12px;padding:12px;margin-bottom:10px}
+.msg{margin:0 0 10px;padding:9px 12px;border-radius:12px;max-width:88%;white-space:pre-wrap;word-wrap:break-word}
+.msg.me{background:#1f6feb;margin-inline-start:auto}
+.msg.bot{background:#161b22;border:1px solid #21262d}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:right;padding:8px 6px;border-bottom:1px solid #1f2937;vertical-align:top}
+th{color:#8b949e;font-weight:500}
+code{background:#161b22;padding:2px 6px;border-radius:6px;font-size:13px}
+footer{padding:22px 18px;text-align:center;color:#8b949e;font-size:13px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+"""
+
+GIS = """
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+"""
+
+
+def page(title, body, user=None, extra_head=""):
+    who = ""
+    if user:
+        pic = ('<img src="' + html.escape(user["picture"]) + '" width="26" height="26" style="border-radius:50%">') if user.get("picture") else ""
+        who = ('<a href="/app" class="row" style="gap:6px">' + pic + '<span class="muted who">' + html.escape(user["email"]) + "</span></a>")
+    return (
+        "<!doctype html><html lang=\"ar\" dir=\"rtl\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        "<title>" + html.escape(title) + " · " + APP_NAME + "</title>"
+        "<style>" + CSS + "</style>" + extra_head + "</head><body>"
+        "<header class=\"top\"><a class=\"logo\" href=\"/\">رفيق<span>.</span></a><span class=\"spacer\"></span>"
+        + who +
+        ('<a class="btn alt" href="/app">لوحتي</a>' if user else "") +
+        ('<a class="btn alt" href="/admin">الإدارة</a>' if (user and is_admin(user)) else "") +
+        ('<a class="btn alt" href="/" onclick="fetch(\'/logout\',{method:\'POST\'}).then(()=>location.href=\'/\');return false;">خروج</a>' if user else "") +
+        "</header><div class=\"wrap\">" + body + "</div>"
+        "<footer>رفيق · مساعد رقمي للأعمال · <a href=\"/privacy\">الخصوصية</a> · <a href=\"/terms\">الشروط</a></footer>"
+        "</body></html>"
+    )
+
+
+def landing(user=None, tok=None):
+    body = """
+<div class="card" style="text-align:center;padding:26px 16px">
+  <span class="badge">بيشتغل من المتصفح · من غير تليجرام</span>
+  <h1>رفيق: مساعدك في حماية موقعك وشغلك التقني</h1>
+  <p class="muted">اسأل بالعربي، خد إجابة عملية قصيرة، وملفات جاهزة. دخول بحساب Google، من غير باسورد.</p>
+  <p class="muted" style="margin-top:6px">التجربة المجانية: 10 رسائل وملف واحد في اليوم — من غير كارت.</p>
+  __SIGNIN__
+</div>
+
+<div class="grid three">
+  <div class="card"><h3>أمان الموقع</h3><p class="muted">اعرف الهيدرز الناقصة، الشهادة، والملفات المكشوفة، وابدأ بإصلاح الأخطر.</p></div>
+  <div class="card"><h3>شغل تقني</h3><p class="muted">أسئلة الموبايل، التصميم ثلاثي الأبعاد، الأوتوكاد، والمحاسبة — بشرح مبسط.</p></div>
+  <div class="card"><h3>ملفات جاهزة</h3><p class="muted">ملفات تُنزّل من الموقع على طول، من غير ما تفتح برنامج.</p></div>
+</div>
+
+<div class="card">
+  <h2>الأسعار</h2>
+  <div class="grid two">
+    <div class="card" style="margin:0"><h3>شهري</h3><div class="price">249 <small>ج.م / شهر</small></div>
+      <p class="muted">كود تفعيل من المحل، بيتفعّل من لوحتك في ثانية.</p></div>
+    <div class="card" style="margin:0"><h3>سنوي</h3><div class="price">2,490 <small>ج.م / سنة</small></div>
+      <p class="muted">شهرين مجاناً عن الشهري.</p></div>
+  </div>
+  <p class="muted" style="margin-top:12px">الكود بيتباع في المحل. بعد الدخول، حط الكود في خانة «تفعيل» جوه لوحتك.</p>
+</div>
+
+<div class="card">
+  <h2>إزاي تبدأ</h2>
+  <p>1) ادخل بحساب Google. 2) اكتب كود التفعيل اللي اشتريته. 3) اسأل رفيق واشتغل.</p>
+</div>
+<script>
+function onCred(resp){
+  fetch('/auth/google',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:resp.credential})})
+    .then(r=>r.json()).then(d=>{ if(d.ok){location.href='/app';} else {document.getElementById('hint').textContent='مش عارف أدخلك: '+(d.error||'حاول تاني');} })
+    .catch(()=>{document.getElementById('hint').textContent='الشبكة وقعت، جرب تاني.';});
+}
+window.addEventListener('load',function(){
+  if(!window.google){document.getElementById('hint').textContent='جوجل مش اتحمل. اعمل تحديث للصفحة.';return;}
+  google.accounts.id.initialize({client_id:'""" + CLIENT_ID + """',ux_mode:'redirect',login_uri:'__LOGIN_URI__',callback:onCred});
+  google.accounts.id.renderButton(document.getElementById('g_id'),{theme:'filled_blue',size:'large',text:'continue_with',locale:'ar',width:280});
+});
+</script>
+"""
+    if user:
+        signin = ('<p style="margin:14px 0"><a class="btn" href="/app">افتح لوحتك</a></p>'
+                  '<p class="muted">انت داخل بالفعل بحساب ' + html.escape(user["email"]) + "</p>")
+    else:
+        signin = ('<div id="g_id" style="display:flex;justify-content:center;margin:14px 0"></div>'
+                  '<p class="muted" id="hint">اختار حساب Google بتاعك وهتدخل على طول.</p>')
+    body = body.replace("__SIGNIN__", signin)
+    if PW_AUTH and not user:
+        body = body.replace("</div>\n\n<div class=\"grid three\">", "</div>\n" + pw_auth_card(tok=tok) + "\n<div class=\"grid three\">", 1)
+    return page("دخول", body.replace("__LOGIN_URI__", PUBLIC + "/auth/google/callback"), user, extra_head=GIS)
+
+
+def privacy_page(user=None):
+    body = """
+<div class="card">
+<h1>سياسة الخصوصية</h1>
+<p class="muted">آخر تحديث: 8 ديسمبر 2026</p>
+<h2>إيه البيانات اللي بنجمعها</h2>
+<p>عند الدخول بحساب Google بناخد: اسمك، بريدك الإلكتروني، صورتك العامة، ومعرّف الحساب من Google. بنخزّن كمان الأسئلة اللي بتكتبها في الموقع، والأكواد اللي بتفعّلها، وسجل استخدام مختصر للأدوات.</p>
+<h2>ليه بنجمعها</h2>
+<p>عشان نعرف نعرض لك حسابك، نحسب استخدامك اليومي، نفعّل الاشتراك، ونحسّن الإجابات. مفيش بيع بيانات ولا مشاركة مع جهات إعلانية.</p>
+<h2>مين بيشوفها</h2>
+<p>إحنا وفريق التشغيل فقط، وبنستخدم مزوّدي خدمة للمعالجة: Google (تسجيل الدخول)، ومزوّد قاعدة بيانات سحابية، ومزوّد استضافة الموقع، ومزوّد نموذج الذكاء الاصطناعي لمعالجة سؤالك. الاتصال بالموقع مشفّر.</p>
+<h2>مدة الحفظ</h2>
+<p>بنحفظ المحادثات وسجل الاستخدام طول ما الحساب شغّال. لو طلبت حذف حسابك، بنمسح بياناتك خلال 30 يوم.</p>
+<h2>حقوقك</h2>
+<p>تقدر تطلب نسخة من بياناتك أو حذف حسابك في أي وقت من صفحة التواصل مع الدعم على بريد صاحب الموقع.</p>
+<h2>الكوكيز</h2>
+<p>بنستخدم كوكي جلسة واحد عشان تفضل مسجّل دخول، وكوكي حماية للنماذج. مش بنستخدم كوكيز إعلانات.</p>
+</div>
+"""
+    return page("سياسة الخصوصية", body, user)
+
+
+def terms_page(user=None):
+    body = """
+<div class="card">
+<h1>شروط الاستخدام</h1>
+<p class="muted">آخر تحديث: 8 ديسمبر 2026</p>
+<h2>الخدمة</h2>
+<p>رفيق مساعد رقمي بيقدّم إجابات وملفات مساعدة في الأمان والتقنية والمحاسبة. الإجابات استرشادية ومش بديل عن استشارة متخصص ولا عن مراجعة بشرية قبل أي قرار مهم.</p>
+<h2>الاشتراك</h2>
+<p>الاشتراك بيتفعّل بكود شراء من المحل: 249 ج.م شهرياً أو 2,490 ج.م سنوياً. الكود بيتستخدم مرة واحدة على حساب واحد. مفيش استرجاع بعد تفعيل الكود إلا لو الكود بايظ وده بيتحل بكود بديل.</p>
+<h2>الاستخدام المسموح</h2>
+<p>ممنوع استخدام الموقع في اختراق أنظمة غيرك، أو إرسال هجمات، أو فحص أهداف مش ملكك، أو أي نشاط مخالف للقانون. بنوقف الحساب المخالف من غير استرجاع.</p>
+<h2>حدود الخدمة</h2>
+<p>بنحاول الخدمة تفضل شغّالة، لكن ممكن يحصل توقف للصيانة أو ضغط على الخدمة. مش بنضمن دقة كل إجابة من نموذج الذكاء الاصطناعي.</p>
+<h2>الملكية</h2>
+<p>الموقع ومحتواه ملك صاحب المشروع. الملفات اللي بتتولد لك من استخدامك تقدر تستخدمها في شغلك.</p>
+<h2>التعديلات</h2>
+<p>ممكن نحدّث الشروط، وبننشر التحديث على الصفحة دي.</p>
+</div>
+"""
+    return page("شروط الاستخدام", body, user)
+
+
+
+def tools_card(user, tok):
+    lim = PLAN_LIMIT.get(user["plan"], PLAN_LIMIT["free"])["tools"]
+    used = _tools_today(user["id"])
+    note = ("<p class=\"muted\">ملفات النهارده: " + str(used) + " من " + str(lim) + " · باقي لك "
+            + str(max(0, lim - used)) + " ملف" + ("" if user["plan"] != "free" else " (الخطة المجانية)") + "</p>")
+    forms = """
+<div class="card" style="margin:0 0 12px">
+  <h3>قول اللي عايزه بالكلام</h3>
+  <p class="muted">اكتب طلبك بالمصري ورفيق يختار الأداة ويطلع الملف.</p>
+  <form method="POST" action="/app/file">
+    <input type="hidden" name="_csrf" value="__T__">
+    <input type="hidden" name="tool" value="smart">
+    <textarea name="prompt" rows="3" placeholder="مثال: مكعب ٤٠ مم للطباعة / ميزانية خامات ٥٠٠٠ وعمالة ٣٠٠٠ / عرض سعر لتطوير موقع بـ ٥٠٠٠ جنيه"></textarea>
+    <button class="btn" style="margin-top:8px">طلّع الملف</button>
+  </form>
+</div>
+<div class="grid two">
+  <div class="card" style="margin:0">
+    <h3>مجسم STL للطباعة ثلاثية الأبعاد</h3>
+    <form method="POST" action="/app/file">
+      <input type="hidden" name="_csrf" value="__T__">
+      <input type="hidden" name="tool" value="stl">
+      <select name="shape"><option value="box">علبة / مكعب</option><option value="cyl">أسطوانة</option><option value="sphere">كرة</option></select>
+      <input name="dims" value="50,50,50" placeholder="المقاسات بالمليمتر، مفصولة بفاصلة" style="margin-top:8px">
+      <button class="btn blue" style="margin-top:8px">نزّل STL</button>
+    </form>
+  </div>
+  <div class="card" style="margin:0">
+    <h3>مخطط DXF للأوتوكاد</h3>
+    <form method="POST" action="/app/file">
+      <input type="hidden" name="_csrf" value="__T__">
+      <input type="hidden" name="tool" value="dxf">
+      <input name="dims" value="6,8" placeholder="العرض والطول بالمتر، مثال: 6,8">
+      <input name="wall" value="0.2" placeholder="سُمك الحيطة بالمتر" style="margin-top:8px">
+      <button class="btn blue" style="margin-top:8px">نزّل DXF</button>
+    </form>
+  </div>
+  <div class="card" style="margin:0">
+    <h3>شيت إكسيل للميزانية</h3>
+    <form method="POST" action="/app/file">
+      <input type="hidden" name="_csrf" value="__T__">
+      <input type="hidden" name="tool" value="xlsx">
+      <input name="title" value="ميزانية المشروع" placeholder="عنوان الشيت">
+      <textarea name="rows" rows="4" placeholder="كل سطر: البند | المبلغ" style="margin-top:8px">خامات | 5000
+عمالة | 3000
+نقل | 500</textarea>
+      <button class="btn blue" style="margin-top:8px">نزّل Excel</button>
+    </form>
+  </div>
+  <div class="card" style="margin:0">
+    <h3>مستند PDF</h3>
+    <form method="POST" action="/app/file">
+      <input type="hidden" name="_csrf" value="__T__">
+      <input type="hidden" name="tool" value="pdf">
+      <input name="title" value="عرض سعر" placeholder="العنوان">
+      <textarea name="rows" rows="4" placeholder="كل سطر = فقرة" style="margin-top:8px">التاريخ: 8 ديسمبر 2026
+البند: تطوير موقع
+الإجمالي: 5000 جنيه</textarea>
+      <button class="btn blue" style="margin-top:8px">نزّل PDF</button>
+    </form>
+  </div>
+</div>
+"""
+    return note + forms.replace("__T__", tok)
+
+
+def _tools_today(uid):
+    try:
+        r = q1("SELECT count(*) FROM usage_events WHERE user_id=%s AND kind='file' AND created_at >= date_trunc('day', now())", (uid,))
+        return int(r[0]) if r else 0
+    except Exception:
+        return 0
+
+
+
+SMART_SYSTEM = (
+    "انت محوّل طلبات لمخططات ملفات. المستخدم بيوصف اللي عايزه بالمصري، وانت ترجّع JSON واحد بس، بدون أي شرح ولا علامات كود. "
+    "اختار واحد من الأشكال دي بالظبط:\n"
+    '{"kind":"stl","shape":"box"|"cyl"|"sphere","dims":[أرقام بالمليمتر]}\n'
+    '{"kind":"dxf","width":رقم بالمتر,"length":رقم بالمتر,"wall":رقم}\n'
+    '{"kind":"xlsx","title":"عنوان","rows":[["بند","مبلغ"],...]}\n'
+    '{"kind":"pdf","title":"عنوان","paras":["فقرة",...]}\n'
+    "قاعدة الاختيار: عرض سعر أو فاتورة أو خطاب أو مستند أو تقرير = pdf. جدول أو ميزانية أو حسابات أو قائمة بنود = xlsx. "
+    "مجسم أو قطعة للطباعة = stl. مخطط أو مساحة أو أوتوكاد = dxf. "
+    "لو الطلب مش واضح، ارجّع {\"kind\":\"none\"}. الأرقام دايمًا أرقام مش كلام."
+)
+
+
+def _json_from(text):
+    t = (text or "").strip()
+    if "```" in t:
+        for part in t.split("```"):
+            part = part.strip()
+            if part.startswith("{"):
+                t = part
+                break
+    i, j = t.find("{"), t.rfind("}")
+    if i < 0 or j <= i:
+        return None
+    try:
+        return json.loads(t[i:j + 1])
+    except Exception:
+        return None
+
+
+def make_smart(prompt):
+    """يحوّل وصف بالكلام لملف. بيرمي ValueError لو الموديل ما فهمش."""
+    if not _ASK:
+        raise ValueError("المولّد الذكي مش متاح دلوقتي. استخدم الصناديق اللي فوق.")
+    out = _ASK(SMART_SYSTEM, prompt[:800], 0.2, 600) or ""
+    spec = _json_from(out)
+    if not isinstance(spec, dict):
+        raise ValueError("مش فاهم الطلب كفاية. جرّب تكتبه أوضح أو استخدم الصناديق اللي فوق.")
+    kind = (spec.get("kind") or "").strip().lower()
+    if kind == "stl":
+        dims = spec.get("dims") or [50, 50, 50]
+        if not isinstance(dims, list) or not dims:
+            raise ValueError("المقاسات مش واضحة.")
+        form = {"shape": str(spec.get("shape") or "box"), "dims": ",".join(str(d) for d in dims)}
+        return make_file("stl", form)
+    if kind == "dxf":
+        w = spec.get("width") or 6
+        l = spec.get("length") or w
+        form = {"dims": str(w) + "," + str(l), "wall": str(spec.get("wall") or 0.2)}
+        return make_file("dxf", form)
+    if kind in ("xlsx", "pdf"):
+        rows = spec.get("rows") or []
+        paras = spec.get("paras") or []
+        if kind == "xlsx":
+            lines = [" | ".join(str(c) for c in r) if isinstance(r, (list, tuple)) else str(r) for r in rows]
+        else:
+            lines = [str(x) for x in paras]
+        if not lines:
+            raise ValueError("مفيش محتوى واضح في الطلب.")
+        return make_file(kind, {"title": str(spec.get("title") or "ملف رفيق"), "rows": "\n".join(lines)})
+    raise ValueError("مش عارف أعمل ملف من الوصف ده. جرّب تقول: مكعب ٤٠ مم، أو ميزانية فيها خامات وعمالة، أو عرض سعر.")
+
+
+def make_file(tool, form):
+    """يولّد الملف ويرجّع (filename, mime, bytes). بيرمي ValueError برسالة للمستخدم."""
+    if tool == "stl":
+        from brains import design3d
+        kind = (form.get("shape") or "box").strip()
+        raw = (form.get("dims") or "50,50,50").replace("،", ",")
+        dims = []
+        for part in raw.split(","):
+            part = part.strip()
+            if part:
+                try:
+                    dims.append(float(part))
+                except Exception:
+                    raise ValueError("المقاسات لازم أرقام، مثال: 50,50,50")
+        if not dims or any(d <= 0 or d > 2000 for d in dims):
+            raise ValueError("المقاسات لازم بين 1 و2000 مم")
+        tris, label = design3d.build(kind, dims)
+        data = design3d.stl_bytes(tris, "rafeeq")
+        st = design3d.stats(tris)
+        name = "rafeeq-" + kind + "-" + "x".join("%.0f" % d for d in dims[:3]) + ".stl"
+        return name, "model/stl", data
+    if tool == "dxf":
+        from brains import autocad
+        raw = (form.get("dims") or "6,8").replace("،", ",")
+        parts = [p.strip() for p in raw.split(",") if p.strip()]
+        try:
+            w = float(parts[0])
+            l = float(parts[1]) if len(parts) > 1 else w
+        except Exception:
+            raise ValueError("اكتب العرض والطول بالمتر، مثال: 6,8")
+        if not (1 <= w <= 200 and 1 <= l <= 200):
+            raise ValueError("الأبعاد لازم بين 1 و200 متر")
+        try:
+            wall = float((form.get("wall") or "0.2").strip())
+        except Exception:
+            wall = 0.2
+        wall = min(max(wall, 0.05), 1.0)
+        txt = autocad.plan_dxf(w, l, wall, [], "مخطط " + ("%.1f" % w) + "×" + ("%.1f" % l) + " م")
+        return "rafeeq-plan-%.0fx%.0fm.dxf" % (w, l), "application/dxf", txt.encode("utf-8")
+    if tool in ("xlsx", "pdf"):
+        import gen_files
+        title = (form.get("title") or ("ميزانية" if tool == "xlsx" else "مستند")).strip()[:80]
+        lines = [x.strip() for x in (form.get("rows") or "").splitlines() if x.strip()][:60]
+        if not lines:
+            raise ValueError("اكتب سطر واحد على الأقل")
+        blocks = [{"type": "heading", "text": title}]
+        if tool == "xlsx":
+            rows, total = [], 0.0
+            for line in lines:
+                if "|" in line:
+                    a, b = line.split("|", 1)
+                else:
+                    a, b = line, ""
+                a, b = a.strip(), b.strip()
+                rows.append([a, b])
+                try:
+                    total += float(b.replace(",", "").replace("ج.م", "").strip())
+                except Exception:
+                    pass
+            blocks.append({"type": "table", "columns": ["البند", "المبلغ"], "rows": rows})
+            if total:
+                blocks.append({"type": "kv", "items": [["الإجمالي", "%.2f" % total]]})
+            spec = {"kind": "xlsx", "title": title, "filename": "rafeeq-budget", "blocks": blocks}
+        else:
+            for line in lines:
+                blocks.append({"type": "para", "text": line})
+            spec = {"kind": "pdf", "title": title, "filename": "rafeeq-doc", "blocks": blocks}
+        kind, fn, mime, data = gen_files.build(spec)
+        if not fn.endswith("." + kind):
+            fn = fn + "." + kind
+        return fn, mime, data
+    raise ValueError("أداة غير معروفة")
+
+def dash(user, msg="", err="", tok=None):
+    today = usage_today(user["id"])
+    lim = PLAN_LIMIT.get(user["plan"], PLAN_LIMIT["free"])
+    exp = user["exp"].strftime("%Y-%m-%d") if user["exp"] else "بدون تاريخ انتهاء"
+    plan_ar = PLAN_AR.get(user["plan"], user["plan"])
+    notice = ""
+    if err:
+        notice = '<div class="card" style="border-color:#9e6a03;background:#2d2100"><b>' + html.escape(err) + "</b></div>"
+    if msg:
+        notice = '<div class="card" style="border-color:#238636;background:#0f2417">' + html.escape(msg) + "</div>"
+    admin_link = '<p><a href="/admin">لوحة الإدارة</a></p>' if is_admin(user) else ""
+    body = """
+""" + notice + """
+__PLANBOX__
+<div class="grid two">
+  <div class="card">
+    <h2>حسابك</h2>
+    <p><b>""" + html.escape(user["name"] or user["email"]) + """</b><br><span class="muted">""" + html.escape(user["email"]) + """</span></p>
+    <p>الخطة: <span class="badge ok">""" + html.escape(plan_ar) + """</span> &nbsp; ينتهي: <span class="muted">""" + exp + """</span></p>
+    <p>استخدام النهارده: <span class="muted">""" + str(today) + """ من """ + str(lim["chat"]) + """</span></p>
+    """ + admin_link + """
+  </div>
+  <div class="card">
+    <h2>تفعيل كود</h2>
+    <p class="muted">اكتب الكود اللي اشتريته من المحل.</p>
+    <form method="POST" action="/app/redeem">
+      <input type="hidden" name="_csrf" value="__CSRF__">
+      <input name="code" placeholder="RFQ-XXXX-XXXX" autocomplete="off" required>
+      <button class="btn blue" style="margin-top:10px">فعّل</button>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <h2>كلّم رفيق</h2>
+  <div class="chat" id="chat"><div class="msg bot">أهلاً """ + html.escape((user["name"] or "").split(" ")[0]) + """. اسألني في أمان موقعك، الموبايل، التصميم ثلاثي الأبعاد، الأوتوكاد، أو المحاسبة.</div></div>
+  <form id="f" class="row" style="flex-wrap:nowrap">
+    <input id="m" placeholder="اكتب سؤالك…" autocomplete="off">
+    <button class="btn" id="send">إرسال</button>
+  </form>
+  <p class="muted" id="st"></p>
+</div>
+
+<div class="card">
+  <h2>أدوات بملفات</h2>
+  __TOOLS__
+</div>
+
+<script>
+const csrf = "__CSRF__";
+const chat = document.getElementById('chat');
+function add(cls, text){const d=document.createElement('div');d.className='msg '+cls;d.textContent=text;chat.appendChild(d);chat.scrollTop=chat.scrollHeight;return d;}
+document.getElementById('f').addEventListener('submit', async (e)=>{
+  e.preventDefault();
+  const inp=document.getElementById('m'); const t=inp.value.trim(); if(!t) return;
+  inp.value=''; add('me',t);
+  const wait=add('bot','…');
+  document.getElementById('send').disabled=true;
+  try{
+    const r=await fetch('/app/chat',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF':csrf},body:JSON.stringify({message:t})});
+    const d=await r.json();
+    wait.textContent=d.reply||d.error||'مش عارف أرد دلوقتي.';
+  }catch(err){ wait.textContent='الشبكة وقعت. جرب تاني.'; }
+  document.getElementById('send').disabled=false;
+  chat.scrollTop=chat.scrollHeight;
+});
+</script>
+"""
+    if user["plan"] == "free":
+        planbox = ('<div class="card" style="border-color:#1f6feb;background:#0d1b2a">'
+                   '<h3>انت على الخطة المجانية</h3>'
+                   '<p class="muted" style="margin:6px 0">بتاخد 10 رسائل وملف واحد في اليوم، عشان تجرب قبل ما تدفع.</p>'
+                   '<p style="margin:6px 0">عايز أكتر؟ كود التفعيل من المحل: '
+                   '<b>249 ج.م شهرياً</b> أو <b>2,490 ج.م سنوياً</b> — بيفتح 200 رسالة و100 ملف في اليوم.</p>'
+                   '<p class="muted" style="margin:6px 0">حط الكود في خانة «تفعيل كود» تحت على طول.</p></div>')
+    else:
+        planbox = ('<div class="card" style="border-color:#238636;background:#0f2417">'
+                   '<h3>اشتراكك شغال</h3><p class="muted" style="margin:6px 0">خطة ' + html.escape(plan_ar) +
+                   ' لحد ' + html.escape(exp) + ' — 200 رسالة و100 ملف في اليوم.</p></div>')
+    body = body.replace("__PLANBOX__", planbox)
+    body = body.replace("__TOOLS__", tools_card(user, tok or csrf_token()))
+    return page("لوحتي", body, user).replace("__CSRF__", tok or csrf_token())
+
+
+def admin_page(user, msg="", codes=None, err="", tok=None):
+    try:
+        stats = q1("SELECT count(*), count(*) FILTER (WHERE plan<>'free'), count(*) FILTER (WHERE created_at>=date_trunc('day',now())) FROM users")
+        users = q("SELECT id,email,name,plan,plan_expires_at,status,is_admin,created_at FROM users ORDER BY id DESC LIMIT 50")
+        used = q1("SELECT count(*) FILTER (WHERE redeemed_by IS NOT NULL), count(*) FROM activation_codes")
+        recent = q("SELECT actor,action,target,created_at FROM audit_log ORDER BY id DESC LIMIT 15")
+    except Exception as e:
+        return page("الإدارة", '<div class="card">قاعدة البيانات مش متاحة: ' + html.escape(str(e)[:200]) + "</div>", user)
+    notice = ""
+    if err:
+        notice = '<div class="card" style="border-color:#9e6a03;background:#2d2100"><b>' + html.escape(err) + "</b></div>"
+    if msg:
+        notice = '<div class="card" style="border-color:#238636;background:#0f2417">' + html.escape(msg) + "</div>"
+    rows = ""
+    for u in users:
+        plan = u[3]
+        if plan in ("monthly", "yearly") and u[4] and u[4].timestamp() < time.time():
+            plan = "free"
+        rows += ("<tr><td>" + str(u[0]) + "</td><td>" + html.escape(u[1]) + "<br><span class=\"muted\">" + html.escape(u[2] or "") +
+                 "</span></td><td>" + html.escape(PLAN_AR.get(plan, plan)) + "</td><td>" +
+                 (u[4].strftime("%Y-%m-%d") if u[4] else "—") + "</td><td>" + html.escape(u[5]) +
+                 ("</td><td>✔" if u[6] else "</td><td>—") + "</td></tr>")
+    codes_html = ""
+    if codes:
+        codes_html = '<div class="card"><h2>الأكواد الجديدة</h2><p class="muted">انسخها واطبعها. كل كود بيتستخدم مرة واحدة.</p><table>'
+        for c in codes:
+            codes_html += "<tr><td><code>" + html.escape(c) + "</code></td></tr>"
+        codes_html += "</table></div>"
+    body = notice + """
+<div class="grid three">
+  <div class="card"><h3>المستخدمين</h3><div class="price">""" + str(stats[0] if stats else 0) + """</div><p class="muted">مشترك: """ + str(stats[1] if stats else 0) + """ · النهارده: """ + str(stats[2] if stats else 0) + """</p></div>
+  <div class="card"><h3>أكواد متولدة</h3><div class="price">""" + str(used[1] if used else 0) + """</div><p class="muted">مستخدمة: """ + str(used[0] if used else 0) + """</p></div>
+  <div class="card"><h3>حالة القاعدة</h3><div class="price">""" + ("شغالة" if DBURL else "مش متظبطة") + """</div><p class="muted">Neon Postgres</p></div>
+</div>
+
+<div class="card">
+  <h2>توليد أكواد</h2>
+  <form method="POST" action="/admin/codes" class="row" style="align-items:flex-end">
+    <input type="hidden" name="_csrf" value="__CSRF__">
+    <div style="flex:1;min-width:130px"><label class="muted">الخطة</label>
+      <select name="plan"><option value="monthly">شهري (30 يوم)</option><option value="yearly">سنوي (365 يوم)</option></select></div>
+    <div style="width:110px"><label class="muted">العدد</label><input name="count" type="number" min="1" max="100" value="5"></div>
+    <button class="btn blue">ولّد</button>
+  </form>
+</div>
+""" + codes_html + """
+<div class="card">
+  <h2>آخر المستخدمين</h2>
+  <table><tr><th>#</th><th>الحساب</th><th>الخطة</th><th>ينتهي</th><th>الحالة</th><th>أدمن</th></tr>""" + rows + """</table>
+  <form method="POST" action="/admin/user" class="row" style="margin-top:12px;align-items:flex-end">
+    <input type="hidden" name="_csrf" value="__CSRF__">
+    <div style="width:100px"><label class="muted">رقم</label><input name="uid" type="number" required></div>
+    <div style="flex:1;min-width:150px"><label class="muted">إجراء</label>
+      <select name="action"><option value="suspend">إيقاف</option><option value="activate">تشغيل</option>
+      <option value="monthly">شهري شهر</option><option value="yearly">سنوي سنة</option><option value="free">رجوع للمجاني</option></select></div>
+    <button class="btn alt">نفّذ</button>
+  </form>
+</div>
+
+<div class="card">
+  <h2>فحص أمني (أصول صاحب الموقع فقط)</h2>
+  <form method="POST" action="/admin/scan" class="row" style="align-items:flex-end">
+    <input type="hidden" name="_csrf" value="__CSRF__">
+    <div style="flex:1;min-width:180px"><label class="muted">الأصل</label>
+      <select name="host">""" + "".join('<option value="' + html.escape(a) + '">' + html.escape(a) + "</option>" for a in sorted(OWNER_ASSETS)) + """</select></div>
+    <button class="btn">افحص</button>
+  </form>
+  <p class="muted">الفحص بيشتغل على أصولك بس، مسجّل في السجل، وبدون أي هجوم أو تعديل بيانات.</p>
+</div>
+
+<div class="card">
+  <h2>آخر الأحداث</h2>
+  <table><tr><th>مين</th><th>إيه</th><th>على</th><th>امتى</th></tr>""" + "".join(
+        "<tr><td>" + html.escape(str(r[0] or "")) + "</td><td>" + html.escape(str(r[1])) + "</td><td>" + html.escape(str(r[2] or "")) + "</td><td class=\"muted\">" + r[3].strftime("%m-%d %H:%M") + "</td></tr>" for r in recent) + """</table>
+</div>
+"""
+    return page("الإدارة", body, user).replace("__CSRF__", tok or csrf_token())
+
+
+# ---------------------------------------------------------------- helpers
+def csrf_token():
+    return secrets.token_hex(16)
+
+
+def _respond(h, code, body, ctype="text/html; charset=utf-8", headers=None, set_cookies=None):
+    data = body.encode("utf-8") if isinstance(body, str) else body
+    h.send_response(code)
+    h.send_header("Content-Type", ctype)
+    h.send_header("Content-Length", str(len(data)))
+    h.send_header("X-Content-Type-Options", "nosniff")
+    h.send_header("Referrer-Policy", "no-referrer")
+    h.send_header("Cache-Control", "no-store")
+    for c in (set_cookies or []):
+        h.send_header("Set-Cookie", c)
+    for k, v in (headers or {}).items():
+        h.send_header(k, v)
+    h.end_headers()
+    try:
+        h.wfile.write(data)
+    except Exception:
+        pass
+
+
+def _cookie(name, value, max_age, http_only=True):
+    parts = [name + "=" + value, "Path=/", "Max-Age=" + str(max_age), "SameSite=Lax"]
+    if http_only:
+        parts.append("HttpOnly")
+    if PUBLIC.startswith("https"):
+        parts.append("Secure")
+    return "; ".join(parts)
+
+
+def hash_pw(pw):
+    import binascii
+    salt = os.urandom(16)
+    dk = hashlib.scrypt(pw.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=32)
+    return "scrypt$16384$8$1$" + binascii.hexlify(salt).decode() + "$" + binascii.hexlify(dk).decode()
+
+
+def check_pw(pw, stored):
+    import binascii
+    try:
+        algo, n, r, p, salt_hex, hash_hex = (stored or "").split("$")
+        if algo != "scrypt":
+            return False
+        salt = binascii.unhexlify(salt_hex)
+        want = binascii.unhexlify(hash_hex)
+        got = hashlib.scrypt(pw.encode("utf-8"), salt=salt, n=int(n), r=int(r), p=int(p), dklen=len(want))
+        return hmac.compare_digest(got, want)
+    except Exception:
+        return False
+
+
+_RATE = {}
+_RATE_LOCK = threading.Lock()
+
+
+def rate_ok(key, limit, window=900):
+    now = time.time()
+    with _RATE_LOCK:
+        hits = [t for t in _RATE.get(key, []) if now - t < window]
+        if len(hits) >= limit:
+            _RATE[key] = hits
+            return False
+        hits.append(now)
+        _RATE[key] = hits
+        return True
+
+
+def _email_ok(email):
+    import re
+    return bool(re.match(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$", email or ""))
+
+
+def pw_auth_card(err="", msg="", tok=None):
+    if not PW_AUTH:
+        return ""
+    note = ""
+    if err:
+        note = '<div class="card" style="border-color:#9e6a03;background:#2d2100"><b>' + html.escape(err) + "</b></div>"
+    if msg:
+        note = '<div class="card" style="border-color:#238636;background:#0f2417">' + html.escape(msg) + "</div>"
+    return note + """
+<div class="card">
+  <h2>دخول بالإيميل والباسورد</h2>
+  <p class="muted">لو معندكش حساب جوجل، اعمل حساب بالإيميل.</p>
+  <div class="grid two">
+    <div>
+      <h3>تسجيل دخول</h3>
+      <form method="POST" action="/auth/login">
+        <input type="hidden" name="_csrf" value="__T__">
+        <input name="email" type="email" placeholder="الإيميل" autocomplete="email" required>
+        <input name="password" type="password" placeholder="الباسورد" autocomplete="current-password" required style="margin-top:8px">
+        <button class="btn blue" style="margin-top:8px">دخول</button>
+      </form>
+    </div>
+    <div>
+      <h3>حساب جديد</h3>
+      <form method="POST" action="/auth/signup">
+        <input type="hidden" name="_csrf" value="__T__">
+        <input name="name" placeholder="الاسم" autocomplete="name" required>
+        <input name="email" type="email" placeholder="الإيميل" autocomplete="email" required style="margin-top:8px">
+        <input name="password" type="password" placeholder="باسورد 8 حروف على الأقل" autocomplete="new-password" required style="margin-top:8px">
+        <button class="btn" style="margin-top:8px">اعمل حساب</button>
+      </form>
+    </div>
+  </div>
+</div>
+""".replace("__T__", tok or csrf_token())
+
+
+def _csrf_ok(h, form=None, js=None):
+    want = cookies(h).get(CSRF) or ""
+    got = (js or {}).get("csrf") or (js or {}).get("_csrf") or (form or {}).get("_csrf") or h.headers.get("X-CSRF") or ""
+    return bool(want) and hmac.compare_digest(want, got)
+
+
+def _redirect(h, to):
+    _respond(h, 303, "", headers={"Location": to})
+
+
+CUSTOMER_SYSTEM = (
+    "انت «رفيق»، مساعد رقمي مصري بيجاوب على أسئلة العمل التقني: أمان المواقع، الموبايل والبرمجة، التصميم ثلاثي الأبعاد، الأوتوكاد، والمحاسبة المبسطة. "
+    "قواعد: جاوب بالمصري في ٢-٣ أسطر، من غير مقدمات ولا اعتذار طويل. جاوب على السؤال بس. "
+    "لو السؤال بره المجال قول إن ده مش تخصصك في سطر واحد. متعرضش أي اشتراك ولا تبيع أي حاجة. "
+    "متوعدش إنك هتبعت حد أو هتتواصل مع أي جهة. متدّيش نصيحة تخترق بيها أنظمة غير صاحبك."
+)
+
+
+# ---------------------------------------------------------------- routing
+def handle(h, method, path, raw):
+    try:
+        return _handle(h, method, path, raw)
+    except Exception as e:
+        tb = traceback.format_exc()[-1200:]
+        print("webapp error", type(e).__name__, str(e)[:200], flush=True)
+        try:
+            _respond(h, 500, page("خطأ", '<div class="card"><h2>حصل خطأ</h2><p class="muted">'
+                                  + html.escape(type(e).__name__ + ": " + str(e)[:200]) + "</p><p><a href=\"/\">الرئيسية</a></p></div>"))
+        except Exception:
+            pass
+        return True
+
+
+def _handle(h, method, path, raw):
+    u = current_user(h) if path in ("/app", "/admin") or path.startswith("/app/") or path.startswith("/admin/") else None
+    form = {}
+    js = {}
+    if method == "POST" and raw:
+        ct = (h.headers.get("Content-Type") or "").lower()
+        try:
+            if "application/json" in ct:
+                js = json.loads(raw.decode("utf-8", "replace") or "{}")
+            else:
+                form = {k: v[0] for k, v in urllib.parse.parse_qs(raw.decode("utf-8", "replace")).items()}
+        except Exception:
+            form, js = {}, {}
+
+    if path == "/favicon.ico":
+        _respond(h, 204, b"")
+        return True
+
+    if method == "GET" and path == "/":
+        tok = csrf_token()
+        _respond(h, 200, landing(current_user(h), tok), set_cookies=[_cookie(CSRF, tok, 86400, http_only=False)])
+        return True
+
+    if method == "GET" and path == "/privacy":
+        _respond(h, 200, privacy_page(current_user(h)))
+        return True
+
+    if method == "GET" and path == "/terms":
+        _respond(h, 200, terms_page(current_user(h)))
+        return True
+
+    if method == "POST" and path == "/auth/google":
+        tok = (js or {}).get("credential") or (form or {}).get("credential") or ""
+        if not tok:
+            _respond(h, 400, json.dumps({"ok": False, "error": "مفيش توكن"}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        d, err = verify_id_token(tok)
+        if not d:
+            _respond(h, 400, json.dumps({"ok": False, "error": err}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        ok, dberr = db_ok()
+        if not ok:
+            _respond(h, 503, json.dumps({"ok": False, "error": "قاعدة البيانات مش متاحة دلوقتي"}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        uid, admin = upsert_user(d)
+        audit(d["email"].lower(), "login", "", {"admin": admin})
+        _respond(h, 200, json.dumps({"ok": True, "admin": admin}, ensure_ascii=False), "application/json; charset=utf-8",
+                 set_cookies=[_cookie(COOKIE, make_session(uid), SESSION_DAYS * 86400),
+                              _cookie(CSRF, csrf_token(), 86400, http_only=False)])
+        return True
+
+    if method == "POST" and path in ("/auth/signup", "/auth/login"):
+        if not PW_AUTH:
+            _respond(h, 404, "not found", "text/plain; charset=utf-8")
+            return True
+        ip = (h.client_address[0] if h.client_address else "?")
+        tok_now = cookies(h).get(CSRF) or csrf_token()
+        if not _csrf_ok(h, form, js):
+            _respond(h, 400, page("دخول", '<div class="card" style="border-color:#9e6a03;background:#2d2100"><b>الجلسة قديمة، ارجع للرئيسية وحاول تاني.</b></div><p><a class="btn" href="/">رجوع</a></p>'))
+            return True
+        email = (form.get("email") or js.get("email") or "").strip().lower()[:120]
+        pw = form.get("password") or js.get("password") or ""
+        ok, dberr = db_ok()
+        if not ok:
+            _respond(h, 503, page("دخول", '<div class="card"><h2>قاعدة البيانات مش متاحة دلوقتي</h2></div>'))
+            return True
+        if path == "/auth/signup":
+            if not rate_ok("signup:" + ip, 5, 3600):
+                _respond(h, 429, page("دخول", '<div class="card" style="border-color:#9e6a03;background:#2d2100"><b>محاولات كتير من الشبكة دي. جرب بعد شوية.</b></div><p><a class="btn" href="/">رجوع</a></p>'))
+                return True
+            name = (form.get("name") or js.get("name") or "").strip()[:60]
+            if not name or not _email_ok(email) or len(pw) < 8:
+                _respond(h, 400, page("دخول", '<div class="card" style="border-color:#9e6a03;background:#2d2100"><b>اكتب اسم، وإيميل صحيح، وباسورد 8 حروف على الأقل.</b></div><p><a class="btn" href="/">رجوع</a></p>'))
+                return True
+            if q1("SELECT id FROM users WHERE lower(email)=%s", (email,)):
+                _respond(h, 400, page("دخول", '<div class="card" style="border-color:#9e6a03;background:#2d2100"><b>فيه حساب بالإيميل ده بالفعل. سجّل دخول بدل ما تعمل حساب جديد.</b></div><p><a class="btn" href="/">رجوع</a></p>'))
+                return True
+            try:
+                row = q1("INSERT INTO users (email,name,password_hash,plan,last_seen_at) VALUES (%s,%s,%s,'free',now()) RETURNING id",
+                         (email, name, hash_pw(pw)))
+            except Exception as e:
+                print("signup error", type(e).__name__, str(e)[:120], flush=True)
+                _respond(h, 500, page("دخول", '<div class="card"><h2>مش قادر أعمل الحساب دلوقتي</h2></div>'))
+                return True
+            audit(email, "signup", email, {"via": "password"})
+            _respond(h, 303, "", headers={"Location": "/app"},
+                     set_cookies=[_cookie(COOKIE, make_session(row[0]), SESSION_DAYS * 86400),
+                                  _cookie(CSRF, tok_now, 86400, http_only=False)])
+            return True
+        if not rate_ok("login:" + ip, 15, 900):
+            _respond(h, 429, page("دخول", '<div class="card" style="border-color:#9e6a03;background:#2d2100"><b>محاولات دخول كتير. جرب بعد ربع ساعة.</b></div><p><a class="btn" href="/">رجوع</a></p>'))
+            return True
+        row = q1("SELECT id,password_hash,status FROM users WHERE lower(email)=%s", (email,))
+        if not row or not row[1] or not check_pw(pw, row[1]):
+            audit(email, "login_failed", "", {"via": "password", "ip": ip})
+            _respond(h, 400, page("دخول", '<div class="card" style="border-color:#9e6a03;background:#2d2100"><b>الإيميل أو الباسورد غلط.</b></div><p><a class="btn" href="/">رجوع</a></p>'))
+            return True
+        if row[2] != "active":
+            _respond(h, 403, page("دخول", '<div class="card"><h2>الحساب ده موقوف</h2></div><p><a class="btn" href="/">رجوع</a></p>'))
+            return True
+        q("UPDATE users SET last_seen_at=now() WHERE id=%s", (row[0],))
+        audit(email, "login", "", {"via": "password"})
+        _respond(h, 303, "", headers={"Location": "/app"},
+                 set_cookies=[_cookie(COOKIE, make_session(row[0]), SESSION_DAYS * 86400),
+                              _cookie(CSRF, tok_now, 86400, http_only=False)])
+        return True
+
+    if path == "/auth/google/callback" and method == "GET":
+        _redirect(h, "/")
+        return True
+
+    if method == "POST" and path == "/auth/google/callback":
+        tok = (form.get("credential") or "").strip()
+        gtok = (form.get("g_csrf_token") or "").strip()
+        ck = cookies(h).get("g_csrf_token") or ""
+        if ck and gtok and not hmac.compare_digest(ck, gtok):
+            _respond(h, 400, page("خطأ", '<div class="card"><h2>الجلسة مش متطابقة</h2><p><a href="/">ارجع وحاول تاني</a></p></div>'))
+            return True
+        if not tok:
+            _redirect(h, "/")
+            return True
+        d, err = verify_id_token(tok)
+        if not d:
+            _respond(h, 400, page("خطأ", '<div class="card"><h2>الدخول مش مكتمل</h2><p class="muted">'
+                                  + html.escape(err) + '</p><p><a href="/">ارجع وحاول تاني</a></p></div>'))
+            return True
+        ok, dberr = db_ok()
+        if not ok:
+            _respond(h, 503, page("خطأ", '<div class="card"><h2>قاعدة البيانات مش متاحة دلوقتي</h2><p class="muted">'
+                                  + html.escape(dberr) + "</p></div>"))
+            return True
+        try:
+            uid, admin = upsert_user(d)
+        except Exception as e:
+            _respond(h, 500, page("خطأ", '<div class="card"><h2>مش قادر أفتح حسابك</h2><p class="muted">'
+                                  + html.escape(type(e).__name__ + ": " + str(e)[:160]) + "</p></div>"))
+            return True
+        audit(d["email"].lower(), "login", "", {"admin": admin, "mode": "redirect"})
+        _respond(h, 303, "", headers={"Location": "/app"},
+                 set_cookies=[_cookie(COOKIE, make_session(uid), SESSION_DAYS * 86400),
+                              _cookie(CSRF, csrf_token(), 86400, http_only=False)])
+        return True
+
+    if method == "POST" and path == "/logout":
+        _respond(h, 200, json.dumps({"ok": True}), "application/json; charset=utf-8",
+                 set_cookies=[_cookie(COOKIE, "", 0), _cookie(CSRF, "", 0, http_only=False)])
+        return True
+
+    if method == "GET" and path == "/app":
+        if not u:
+            _redirect(h, "/")
+            return True
+        tok = csrf_token()
+        _respond(h, 200, dash(u, tok=tok), set_cookies=[_cookie(CSRF, tok, 86400, http_only=False)])
+        return True
+
+    if method == "POST" and path == "/app/redeem":
+        if not u:
+            _redirect(h, "/")
+            return True
+        if not _csrf_ok(h, form, js):
+            _respond(h, 200, dash(u, err="الجلسة قديمة، اعمل تحديث للصفحة وحاول تاني."))
+            return True
+        code = (form.get("code") or js.get("code") or "").strip().upper().replace(" ", "")
+        if not code:
+            _respond(h, 200, dash(u, err="اكتب الكود الأول."))
+            return True
+        row = q1("SELECT code,plan,days,redeemed_by FROM activation_codes WHERE upper(code)=%s", (code,))
+        if not row:
+            _respond(h, 200, dash(u, err="الكود ده مش موجود. راجع الكود اللي في الكارت."))
+            return True
+        if row[3]:
+            _respond(h, 200, dash(u, err="الكود ده اتستخدم قبل كده."))
+            return True
+        plan, days = row[1], int(row[2])
+        q("UPDATE activation_codes SET redeemed_by=%s, redeemed_at=now() WHERE code=%s", (u["id"], row[0]))
+        q("UPDATE users SET plan=%s, plan_expires_at=GREATEST(COALESCE(plan_expires_at, now()), now()) + (%s || ' days')::interval WHERE id=%s",
+          (plan, days, u["id"]))
+        log_event(u["id"], "redeem", code)
+        audit(u["email"], "redeem", code, {"plan": plan, "days": days})
+        _respond(h, 303, "", headers={"Location": "/app?ok=1"})
+        return True
+
+    if method == "POST" and path == "/app/file":
+        if not u:
+            _redirect(h, "/")
+            return True
+        tok_now = cookies(h).get(CSRF) or csrf_token()
+        if not _csrf_ok(h, form, js):
+            _respond(h, 200, dash(u, err="الجلسة قديمة، اعمل تحديث للصفحة وحاول تاني.", tok=tok_now),
+                     set_cookies=[_cookie(CSRF, tok_now, 86400, http_only=False)])
+            return True
+        lim = PLAN_LIMIT.get(u["plan"], PLAN_LIMIT["free"])["tools"]
+        if _tools_today(u["id"]) >= lim:
+            _respond(h, 200, dash(u, err="وصلت حد الملفات النهارده (" + str(lim) + "). بكرة يرجع، أو فعّل كود اشتراك.", tok=tok_now),
+                     set_cookies=[_cookie(CSRF, tok_now, 86400, http_only=False)])
+            return True
+        tool = (form.get("tool") or "").strip()
+        try:
+            if tool == "smart":
+                name, mime, data = make_smart((form.get("prompt") or "").strip())
+            else:
+                name, mime, data = make_file(tool, form)
+        except ValueError as e:
+            _respond(h, 200, dash(u, err=str(e), tok=tok_now),
+                     set_cookies=[_cookie(CSRF, tok_now, 86400, http_only=False)])
+            return True
+        except Exception as e:
+            print("file error", tool, type(e).__name__, str(e)[:160], flush=True)
+            _respond(h, 200, dash(u, err="مش قادر أولّد الملف دلوقتي. جرب تاني.", tok=tok_now),
+                     set_cookies=[_cookie(CSRF, tok_now, 86400, http_only=False)])
+            return True
+        safe = "".join(ch for ch in name if ch.isascii() and (ch.isalnum() or ch in "-_.")) or ("rafeeq." + tool)
+        log_event(u["id"], "file", tool + ":" + safe)
+        audit(u["email"], "file", tool, {"name": safe, "bytes": len(data)})
+        _respond(h, 200, data, mime, headers={"Content-Disposition": 'attachment; filename="' + safe + '"'})
+        return True
+
+    if method == "POST" and path == "/app/chat":
+        if not u:
+            _respond(h, 401, json.dumps({"error": "مش مسجل دخول"}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        if not _csrf_ok(h, form, js):
+            _respond(h, 403, json.dumps({"error": "الجلسة قديمة، اعمل تحديث"}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        text = (js.get("message") or form.get("message") or "").strip()[:2000]
+        if not text:
+            _respond(h, 400, json.dumps({"error": "مفيش رسالة"}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        lim = PLAN_LIMIT.get(u["plan"], PLAN_LIMIT["free"])["chat"]
+        used = usage_today(u["id"])
+        if used >= lim:
+            _respond(h, 200, json.dumps({"reply": "وصلت حد الاستخدام النهارده (" + str(lim) + " رسالة). بكرة يرجع تاني، أو فعّل كود اشتراك."}, ensure_ascii=False),
+                     "application/json; charset=utf-8")
+            return True
+        reply = ""
+        try:
+            if _ASK:
+                reply = _ASK(CUSTOMER_SYSTEM, text, 0.4, 700) or ""
+            else:
+                reply = "المحرك مش متاح دلوقتي. جرب بعد شوية."
+        except Exception as e:
+            print("chat error", type(e).__name__, str(e)[:160], flush=True)
+            reply = "مش عارف أرد دلوقتي. جرب تاني بعد لحظة."
+        reply = (reply or "").strip()[:4000]
+        try:
+            q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'user',%s)", (u["id"], text))
+            q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'assistant',%s)", (u["id"], reply))
+        except Exception:
+            pass
+        log_event(u["id"], "chat", text[:120])
+        _respond(h, 200, json.dumps({"reply": reply}, ensure_ascii=False), "application/json; charset=utf-8")
+        return True
+
+    if method == "GET" and path == "/admin":
+        if not u or not is_admin(u):
+            _respond(h, 403, page("ممنوع", '<div class="card">الصفحة دي لصاحب الموقع بس.</div>', u))
+            return True
+        tok = csrf_token()
+        _respond(h, 200, admin_page(u, tok=tok), set_cookies=[_cookie(CSRF, tok, 86400, http_only=False)])
+        return True
+
+    if method == "POST" and path == "/admin/codes":
+        if not u or not is_admin(u) or not _csrf_ok(h, form, js):
+            _respond(h, 403, page("ممنوع", '<div class="card">مش مسموح.</div>', u))
+            return True
+        plan = form.get("plan") if form.get("plan") in ("monthly", "yearly") else "monthly"
+        try:
+            n = max(1, min(100, int(form.get("count") or 5)))
+        except Exception:
+            n = 5
+        days = PLAN_DAYS[plan]
+        batch = "b" + time.strftime("%Y%m%d-%H%M%S")
+        alphabet = "ACDEFGHJKLMNPQRTUVWXY34679"
+        made = []
+        for _ in range(n):
+            for _try in range(6):
+                code = "RFQ-" + "".join(secrets.choice(alphabet) for _ in range(4)) + "-" + "".join(secrets.choice(alphabet) for _ in range(4))
+                try:
+                    q("INSERT INTO activation_codes (code,plan,days,batch,note) VALUES (%s,%s,%s,%s,%s)", (code, plan, days, batch, "web"))
+                    made.append(code)
+                    break
+                except Exception:
+                    continue
+        audit(u["email"], "codes_generated", batch, {"plan": plan, "count": len(made)})
+        _respond(h, 200, admin_page(u, msg="اتولد " + str(len(made)) + " كود " + PLAN_AR[plan] + " · دفعة " + batch, codes=made))
+        return True
+
+    if method == "POST" and path == "/admin/user":
+        if not u or not is_admin(u) or not _csrf_ok(h, form, js):
+            _respond(h, 403, page("ممنوع", '<div class="card">مش مسموح.</div>', u))
+            return True
+        try:
+            uid = int(form.get("uid") or 0)
+        except Exception:
+            uid = 0
+        act = form.get("action") or ""
+        if not uid:
+            _respond(h, 200, admin_page(u, err="رقم المستخدم مطلوب."))
+            return True
+        if act == "suspend":
+            q("UPDATE users SET status='suspended' WHERE id=%s", (uid,))
+        elif act == "activate":
+            q("UPDATE users SET status='active' WHERE id=%s", (uid,))
+        elif act in ("monthly", "yearly"):
+            q("UPDATE users SET plan=%s, plan_expires_at=GREATEST(COALESCE(plan_expires_at,now()),now()) + (%s || ' days')::interval WHERE id=%s",
+              (act, PLAN_DAYS[act], uid))
+        elif act == "free":
+            q("UPDATE users SET plan='free', plan_expires_at=NULL WHERE id=%s", (uid,))
+        audit(u["email"], "user_" + act, str(uid))
+        _respond(h, 303, "", headers={"Location": "/admin"})
+        return True
+
+    if method == "POST" and path == "/admin/scan":
+        if not u or not is_admin(u) or not _csrf_ok(h, form, js):
+            _respond(h, 403, page("ممنوع", '<div class="card">مش مسموح.</div>', u))
+            return True
+        host = (form.get("host") or "").strip().lower()
+        if host not in OWNER_ASSETS:
+            audit(u["email"], "scan_refused", host)
+            _respond(h, 200, admin_page(u, err="الأصل ده مش في قائمة أصولك المسموحة."))
+            return True
+        try:
+            import security
+            res = security.scan(host, "https://" + host)
+            txt = security.report_text(res, 30)
+        except Exception as e:
+            txt = "الفحص وقع: " + type(e).__name__ + " — " + str(e)[:200]
+        audit(u["email"], "scan", host)
+        _respond(h, 200, page("فحص " + host, '<div class="card"><h2>' + html.escape(host) + '</h2><pre style="white-space:pre-wrap">'
+                              + html.escape(txt) + '</pre><p><a href="/admin">رجوع</a></p></div>', u))
+        return True
+
+    return False
