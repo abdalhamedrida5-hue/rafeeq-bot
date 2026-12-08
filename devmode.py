@@ -113,7 +113,9 @@ def apply_edits(files, edits):
     changed = 0
     touched = []
     for e in edits:
-        name = str(e.get("file") or "")
+        name = str(e.get("file") or "").strip().replace("\\", "/").lstrip("./")
+        if "/" in name:
+            name = name.rsplit("/", 1)[-1]
         find = e.get("find") or ""
         replace = e.get("replace") or ""
         if name not in EDITABLE:
@@ -349,15 +351,26 @@ def source_context(files, limit=160000):
 def stage(request, files, base_dir, gen, review, gh, day_key):
     """Prepare, test and review a change; stage it on a branch when a token exists."""
     prompt = "## الكود الحالي\n\n" + source_context(files) + "\n\n## الطلب\n" + request
-    spec = gen(EDIT_SCHEMA, RULES, prompt)
-    if not isinstance(spec, dict):
-        raise DevError("no-spec")
-    edits = spec.get("edits") or []
-    summary = (spec.get("summary") or "").strip()
-    if not edits:
-        raise DevError("needs-manual:" + (summary or "الطلب محتاج تنفيذ يدوي"))
-
-    new_files, stats = apply_edits(files, edits)
+    note = ""
+    for attempt in range(2):
+        spec = gen(EDIT_SCHEMA, RULES, prompt + note)
+        if not isinstance(spec, dict):
+            raise DevError("no-spec")
+        edits = spec.get("edits") or []
+        summary = (spec.get("summary") or "").strip()
+        if not edits:
+            raise DevError("needs-manual:" + (summary or "الطلب محتاج تنفيذ يدوي"))
+        try:
+            new_files, stats = apply_edits(files, edits)
+            break
+        except DevError as e:
+            msg = str(e)
+            if attempt == 0 and (msg.startswith("find-not-unique") or msg.startswith("find-too-short")):
+                note = ("\n\n## تصحيح المحاولة السابقة\n"
+                        "المحاولة دي اترفضت (" + msg + "). نص find لازم يطابق مرة واحدة بس في الملف. "
+                        "خد سطرين أو تلاتة حوالين المكان عشان يبقى فريد، وارجع JSON كامل من جديد.")
+                continue
+            raise
     tests = test_files(new_files, base_dir, spec.get("test") or "")
     result = {
         "id": "dev-" + time.strftime("%Y%m%d-%H%M%S"),
