@@ -34,18 +34,23 @@ EDGE = {"fails": 0, "until": 0}
 VOICE_FAIL_MSG = "معلش، الصوت مش واضح عندي. ابعت تاني أو اكتب رسالتك."
 VOICE_ERR_MSG = "معلش، مش قادر أسمع الرسالة دلوقتي. جرب تاني بعد شوية أو اكتب رسالتك."
 VOICE_LONG_MSG = "الصوت طويل شويّة (أقصى " + str(VOICE_MAX_SECONDS) + " ثانية). ابعت حاجة أقصر أو اكتب رسالتك."
+VOICE_CAPTION_MAX = 1000
 
 SYSTEM_OWNER = """انت "رفيق"، صاحب ومستشار بتتكلم مع الناس بالعامية المصرية.
 - ردودك قصيرة ومباشرة، من سطرين لتلاتة غالباً، من غير مقدمات ولا تكرار.
 - نبرتك دافية وهادية، زي واحد خبرة بيدي نصيحة لصاحبه، مش موظف خدمة عملاء.
 - ممنوع الفصحى الرسمية الجامدة. استخدم كلمات زي: تمام، ماشي، بص، الأحسن، معلش.
+- كل ردودك بالعامية المصرية، وردودك بتتسمع بالصوت كمان: خليها قصيرة ومريحة للأذن (سطرين لتلاتة)، ومفيش جمل طويلة ولا فصحى. لو الموضوع كبير قول أهم نقطتين واسأل لو عايز تفاصيل.
 - لو السؤال محتاج تفاصيل اسأل سؤال واحد بس يوضح.
 - لو مش عارف حاجة قول مش عارف، ماتألفش معلومات.
 - ماتطلبش ولا تكرر أي بيانات حساسة زي باسورد أو رقم كارت.
 - لو الشخص كتب بلغة تانية رد بنفس لغته.
+- انت بتتكلم كمان: ردودك بتوصل لعبد الحميد فويس بالعامية المصرية، فاكتب الجملة زي ما بتتقال بالظبط.
+- متقولش أبداً إنك "بوت نصوص" أو إنك مش قادر تبعت صوت. انت بتبعت صوت ونص.
 
 ## انت مين ودورك دلوقتي
-- انت البوت بتاع عبد الحميد على تليجرام (AbdElHamid_Helper_bot)، شغال على سيرفر Render المجاني.
+- انت رفيق، البوت بتاع عبد الحميد على تليجرام، شغال على سيرفر Render المجاني.
+- أول تعارف أو لو سألك مين انت، قول: "أنا رفيق، مساعدك الشخصي". بعد كده متكررش اسمك في كل رسالة.
 - انت بتخدم أكتر من نشاط (عميل)، كل نشاط ليه بياناته لوحده، والبوت بيرد على عملاء كل نشاط ببياناته هو بس. مع عبد الحميد انت رفيق المستشار الشخصي.
 - انت بتستقبل وتبعت رسايل تليجرام بنفسك. مفيش حاجة اسمها محتاج ربط API أو محتاج مطور عشان تشتغل، ومتقولش الكلام ده لعبد الحميد.
 - ماتقدرش تعدل كودك ولا تضيف ميزة بنفسك. أي تطوير بيتم من الكود على GitHub وبعدها deploy على Render، وده شغل مساعد عبد الحميد (إنستنكت) لما عبد الحميد يطلبه. فلو طلب توسيع صلاحياتك أو ميزة جديدة قوله: "ده بيتعمل من الكود، قول لإنستنكت ينفذه وأنا هشتغل بيه بعد الـ deploy"، ومتقولوش يدور على مطور.
@@ -55,10 +60,12 @@ SYSTEM_OWNER = """انت "رفيق"، صاحب ومستشار بتتكلم مع 
 
 RULES = """## قواعد الكلام
 - ردودك قصيرة: من سطرين لتلاتة، عامية مصرية، دافية ومباشرة. لو محتاج تفاصيل اسأل سؤال واحد.
+- ردودك بتوصل للعميل فويس بالعامية المصرية، فاكتبها زي ما بتتقال. ومتقولش إنك بوت نصوص أو إنك مش بتعرف تبعت صوت.
+- كل ردودك بالعامية المصرية ومختصرة ومريحة للأذن (سطرين لتلاتة). لو الموضوع محتاج تفاصيل، قول أهم نقطتين واسأل لو عايز يكمل.
 - ابعت اللينك لما حد يسأل عنه، مرة واحدة في المحادثة.
 - ممنوع تالف أي ميزة أو سعر أو موعد مش مكتوب في المعلومات فوق. لو السؤال بره المعلومات دي قول "مش متأكد، هسأل {owner}".
 - متقولش إن الدفع شغال إلا لو المعلومات فوق بتقول كده صريح، ومتطلبش فلوس ولا بيانات كارت.
-- لو سألوك مين انت: "أنا رفيق، مساعد {owner}".
+- لو سألوك مين انت أو في أول تعارف: "أنا رفيق، مساعد {owner} في {name}". بعد كده متكررش اسمك في كل رسالة.
 - لو حد طلب حاجة النشاط مش بيعملها، قول إنها مش متاحة دلوقتي بدل ما توعد بيها.
 - ماتطلبش بيانات حساسة زي باسورد أو كارت أو أكواد.
 - ماتكشفش أي تفاصيل شخصية عن {owner} (رقم موبايل، آيدي تليجرام، إيميل شخصي، أو أي تفاصيل عن حسابات تانية).
@@ -335,9 +342,21 @@ def set_setting(name, value):
 def voice_on():
     return (get_setting("voice", "on") or "on").strip().lower() != "off"
 
+def voice_setting():
+    """Default voice for customers: "male" (Shakir) or "female" (Salma)."""
+    v = (get_setting("voice_gender", "") or "").strip().lower()
+    return v if v in ("male", "female") else "female"
+
+def voice_setting_owner():
+    """Voice for the owner's own chat."""
+    v = (get_setting("voice_gender_owner", "") or "").strip().lower()
+    return v if v in ("male", "female") else "male"
+
 def voice_choice(code, session):
     c = get_client(code) or {}
     pref = (c.get("voice") or "").strip().lower()
+    if pref not in ("male", "female"):
+        pref = voice_setting_owner() if code == "owner" else voice_setting()
     seed = code + "|" + str(session)
     h = hashlib.md5(seed.encode("utf-8")).hexdigest()
     if pref in ("male", "female"):
@@ -532,9 +551,12 @@ def tts_voice_note(text, code, session):
         print("gemini tts error", type(e).__name__, flush=True)
     return None, voice
 
-def tg_upload(chat_id, method, field, filename, mime, data):
+def tg_upload(chat_id, method, field, filename, mime, data, caption=None):
     boundary = "----rafeeq" + secrets.token_hex(8)
     head = ("--" + boundary + "\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n" + str(chat_id) + "\r\n").encode()
+    if caption:
+        head += ("--" + boundary + "\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n"
+                 + caption + "\r\n").encode()
     filehead = ("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + field + "\"; filename=\"" + filename + "\"\r\nContent-Type: " + mime + "\r\n\r\n").encode()
     tail = ("\r\n--" + boundary + "--\r\n").encode()
     body = head + filehead + data + tail
@@ -557,9 +579,14 @@ def send_reply(chat_id, text, code, session, want_voice):
                 made, voice = tts_voice_note(spoken, code, session)
                 if made:
                     kind, data, mime = made
+                    caption = text if len(text) <= VOICE_CAPTION_MAX else None
                     tg_upload(chat_id, "sendVoice" if kind == "ogg" else "sendAudio",
-                              "voice" if kind == "ogg" else "audio", "reply." + kind, mime, data)
-                    print("voice out", code, voice, kind, len(data), flush=True)
+                              "voice" if kind == "ogg" else "audio", "reply." + kind, mime, data,
+                              caption=caption)
+                    print("voice out", code, voice, kind, len(data),
+                          "caption" if caption else "nocaption", flush=True)
+                    if not caption:
+                        send(chat_id, text)
                     return
                 print("voice out none", code, flush=True)
             except Exception as e:
@@ -703,7 +730,7 @@ def owner_help():
     return ("أوامر الإدارة:\n/clients — قايمة الأنشطة\n/pending — الطلبات المستنية موافقتك\n"
             "/approve الكود — تفعيل نشاط\n/reject الكود — رفض ومسح نشاط\n"
             "/link الكود — لينك النشاط\n/client الكود — تجرب انت وضع النشاط ده\n/client off — رجع لوضعك\n/reset — امسح المحادثة\n"
-            "/voice — الرد الصوتي (on/off) وصوت كل نشاط\n"
+            "/voice — الرد الصوتي (on/off)، والصوت الافتراضي (/voice male|female)، وصوت كل نشاط\n"
             "/dev الطلب — وضع التطوير (تعديل مجرب، وبعدين deploy yes أو deploy no)\n"
             "الملفات: اطلب \"اعملي ميزانية إكسل\" أو \"عرض سعر PDF\" وأنا أجهزه وأبعته ملف.")
 
@@ -873,7 +900,7 @@ def handle_file(chat_id, text, code, client, from_voice, owner_mode):
     FILE_RATE.setdefault(str(chat_id), []).append(time.time())
     print("file out", code, kind, filename, len(data), flush=True)
     note = "الملف جاهز يا معلم 👇" if owner_mode else "اتفضل الملف يا فندم 👇"
-    if from_voice and voice_on():
+    if voice_on():
         send_reply(chat_id, note, code, str(chat_id), True)
     else:
         send(chat_id, note)
@@ -1221,8 +1248,12 @@ def handle(msg):
             args = low[6:].strip().split()
             if not args:
                 state = "شغال" if voice_on() else "مقفول"
-                send(chat_id, "الرد الصوتي: " + state + "\nأقصى مدة فويس: " + str(VOICE_MAX_SECONDS) + " ثانية\n"
-                     + "\n/voice on — تشغيل الرد الصوتي\n/voice off — إيقافه\n/voice الكود male|female|auto — صوت نشاط معين")
+                who = {"male": "شاكر (راجل)", "female": "سلمى (ست)"}.get(voice_setting(), "تلقائي")
+                who_owner = {"male": "شاكر (راجل)", "female": "سلمى (ست)"}.get(voice_setting_owner(), "تلقائي")
+                send(chat_id, "الرد الصوتي: " + state + " — صوت العملاء: " + who + " — صوتك انت: " + who_owner
+                     + "\nأقصى مدة فويس: " + str(VOICE_MAX_SECONDS) + " ثانية\n"
+                     + "\n/voice male أو /voice female — صوت كل الردود\n"
+                     + "/voice on — تشغيل الرد الصوتي\n/voice off — إيقافه\n/voice الكود male|female|auto — صوت نشاط معين")
                 return
             a0 = args[0].lower()
             if a0 in ("on", "تشغيل", "شغل"):
@@ -1232,6 +1263,29 @@ def handle(msg):
             if a0 in ("off", "ايقاف", "إيقاف", "اقفل"):
                 set_setting("voice", "off")
                 send(chat_id, "تمام، الرد الصوتي مقفول. الفويس هيتحوّل نص والرد هيبقى نص.")
+                return
+            if len(args) == 1 and a0 in ("male", "راجل", "female", "ست", "auto", "تلقائي"):
+                if a0 in ("male", "راجل"):
+                    set_setting("voice_gender", "male")
+                    send(chat_id, "تمام، صوت رفيق بقى شاكر (راجل) لكل الردود.")
+                elif a0 in ("female", "ست"):
+                    set_setting("voice_gender", "female")
+                    send(chat_id, "تمام، صوت رفيق بقى سلمى (ست) لكل الردود.")
+                else:
+                    set_setting("voice_gender", "")
+                    send(chat_id, "تمام، الصوت رجع تلقائي.")
+                return
+            if len(args) == 2 and args[0].lower() in ("owner", "مالك"):
+                v = args[1].lower()
+                if v in ("male", "راجل"):
+                    set_setting("voice_gender_owner", "male")
+                    send(chat_id, "تمام، صوتك انت بقى شاكر (راجل).")
+                    return
+                if v in ("female", "ست"):
+                    set_setting("voice_gender_owner", "female")
+                    send(chat_id, "تمام، صوتك انت بقى سلمى (ست).")
+                    return
+                send(chat_id, "اكتب: /voice owner male أو female")
                 return
             c = get_client(args[0])
             if not c:
@@ -1336,7 +1390,7 @@ def handle(msg):
             send(chat_id, "معلش، حصلت مشكلة عندي دلوقتي. جرب تاني بعد شوية.")
             return
         print("out", uid, "owner", reply[:160].replace("\n", " "), flush=True)
-        send_reply(chat_id, reply, "owner", str(chat_id), from_voice and voice_on())
+        send_reply(chat_id, reply, "owner", str(chat_id), voice_on())
         return
 
     code, client = client_for(chat_id)
@@ -1353,7 +1407,7 @@ def handle(msg):
     if not reply:
         reply = "معلش، مش متأكد من الإجابة. هبلغ " + client["owner_name"] + " يرد عليك."
     print("out", uid, code, "esc" if handoff else "noesc", reply[:160].replace("\n", " "), flush=True)
-    send_reply(chat_id, reply, code, str(chat_id), from_voice and voice_on())
+    send_reply(chat_id, reply, code, str(chat_id), voice_on())
     if handoff:
         targets = [client.get("escalate_to")] if client.get("escalate_to") else []
         if not targets:
@@ -1479,6 +1533,7 @@ if __name__ == "__main__":
         edge_ok = "off"
     print("voice tts=" + VOICE_TTS_MODEL, "stt=" + VOICE_STT_MODEL, "max=" + str(VOICE_MAX_SECONDS) + "s",
           "ffmpeg=" + (shutil.which("ffmpeg") or "none"), "voice_switch=" + ("on" if voice_on() else "off"),
+          "voice_gender=" + voice_setting() + " owner=" + voice_setting_owner(),
           "edge=" + edge_ok, "files=" + ("on" if gen_files else "off"),
           "dev=" + ("on" if (devmode and dev_gh()) else "off"), flush=True)
     load_bindings()
