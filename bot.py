@@ -314,6 +314,35 @@ def ask_gemini(key, system, text):
         del h[:-MAX_HISTORY]
     return reply
 
+MEDIA_MAX_BYTES = 9 * 1024 * 1024
+MEDIA_PROMPT = ("حلل الملف اللي بعتهولي بالتفصيل. لو فاتورة أو إيصال: طلع الأرقام والتاريخ والبنود "
+                "والإجمالي، وقولي لو فيه حاجة غلط أو ناقصة. لو سكرين شوت: اشرح اللي فيه خطوة بخطوة. "
+                "لو صفحة أو مستند: لخص المهم فيه. اكتب بالعامية المصرية، ومختصر ومفيد.")
+
+def ask_gemini_media(system, question, mime, data):
+    """Read a photo or PDF with Gemini and answer about it."""
+    prompt = ((question.strip() + "\n\n") if question and question.strip() else "") + MEDIA_PROMPT
+    body = {"system_instruction": {"parts": [{"text": system}]},
+            "contents": [{"role": "user", "parts": [
+                {"text": prompt},
+                {"inlineData": {"mimeType": mime, "data": base64.b64encode(data).decode()}}]}],
+            "generationConfig": {"temperature": 0.4, "maxOutputTokens": 1400}}
+    order = ([GOOD["m"]] if GOOD["m"] else []) + [m for m in MODELS if m != GOOD["m"]]
+    for model in order:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
+        try:
+            d = call(url, body, timeout=120)
+            reply = d["candidates"][0]["content"]["parts"][0]["text"].strip()
+            if len(reply) > 1:
+                print("media out", model, len(reply), flush=True)
+                return reply
+            print("media", model, "empty reply", flush=True)
+        except urllib.error.HTTPError as e:
+            print("media", model, "HTTP", e.code, flush=True)
+        except Exception as e:
+            print("media", model, type(e).__name__, flush=True)
+    return None
+
 def send(chat_id, text):
     try:
         call(f"{TG}/sendMessage", {"chat_id": chat_id, "text": text[:4000]})
@@ -1217,7 +1246,42 @@ def handle(msg):
         text = heard
         from_voice = True
     if not text:
-        send(chat_id, "ابعتلي نص أو فويس يا صاحبي.")
+        photo = msg.get("photo") or []
+        doc = msg.get("document") or {}
+        mfile_id, mmime = None, ""
+        if photo:
+            mfile_id, mmime = photo[-1].get("file_id"), "image/jpeg"
+        elif doc and str(doc.get("mime_type") or "").lower().startswith(("image/", "application/pdf")):
+            mfile_id, mmime = doc.get("file_id"), str(doc.get("mime_type"))
+        if mfile_id:
+            print("media in", uid, mmime, flush=True)
+            try:
+                blob = tg_download(mfile_id)
+            except Exception as e:
+                print("media download error", type(e).__name__, flush=True)
+                send(chat_id, "معلش، مش قادر أنزّل الملف. جرب تبعته تاني.")
+                return
+            if len(blob) > MEDIA_MAX_BYTES:
+                send(chat_id, "الملف كبير عليّ. ابعته أصغر شوية أو صفحة صفحة.")
+                return
+            caption = msg.get("caption") or ""
+            if owner and str(chat_id) not in bindings:
+                mcode, msystem = "owner", SYSTEM_OWNER
+            else:
+                mcode, mclient = client_for(chat_id)
+                if not is_approved(mclient):
+                    send(chat_id, PENDING_MSG)
+                    print("pending client media", mcode, flush=True)
+                    return
+                msystem = customer_system(mclient)
+            reply = ask_gemini_media(msystem, caption, mmime, blob)
+            if reply is None:
+                send(chat_id, "معلش، مقدرتش أقرا الملف ده. جرب تبعته أوضح أو بصيغة تانية.")
+                return
+            print("out", uid, mcode, "media", reply[:140].replace("\n", " "), flush=True)
+            send_reply(chat_id, reply, mcode, str(chat_id), voice_on() or wants_voice(caption))
+            return
+        send(chat_id, "ابعتلي نص أو فويس أو صورة أو PDF يا صاحبي.")
         return
 
     if text.startswith("/start"):
