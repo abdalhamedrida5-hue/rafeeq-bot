@@ -6,6 +6,7 @@ guarded, compiled, smoke-tested together with the test the model wrote, reviewed
 second pass, and then held as a pending change. Only an explicit "deploy yes"
 fast-forwards main to that branch, and a backup tag is created first.
 """
+import base64
 import json
 import os
 import shutil
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 
 EDITABLE = ("bot.py", "gen_files.py")
@@ -316,8 +318,15 @@ class GitHub(object):
         return self.call("POST", "/git/refs", {"ref": "refs/heads/" + name, "sha": sha})
 
     def put_file(self, branch, path, content, message):
-        return self.call("PUT", "/contents/" + path,
-                         {"message": message, "content": content, "branch": branch})
+        body = {"message": message,
+                "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
+                "branch": branch}
+        try:
+            body["sha"] = self.call("GET", "/contents/" + path + "?ref=" + branch)["sha"]
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+        return self.call("PUT", "/contents/" + path, body)
 
     def tag(self, name, sha):
         return self.call("POST", "/git/refs", {"ref": "refs/tags/" + name, "sha": sha})
