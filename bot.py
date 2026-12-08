@@ -1,4 +1,4 @@
-import os, json, time, datetime, threading, urllib.request, urllib.error, urllib.parse, secrets, html, html.parser, re, base64, hashlib, shutil, subprocess, wave, io, csv, ast
+import os, json, time, datetime, threading, urllib.request, urllib.error, urllib.parse, secrets, html, html.parser, re, base64, hashlib, shutil, subprocess, wave, io, csv, ast, ipaddress, socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
@@ -517,6 +517,10 @@ def ask_gemini(key, system, text):
     with lock:
         h.append({"role": "model", "parts": [{"text": reply}]})
         del h[:-MAX_HISTORY]
+        if len(history) > 400:
+            for k in list(history.keys()):
+                if k != key and len(history) > 300:
+                    history.pop(k, None)
     return reply
 
 MEDIA_MAX_BYTES = 9 * 1024 * 1024
@@ -526,11 +530,57 @@ MEDIA_PROMPT = ("حلل الملف اللي بعتهولي بالتفصيل. ل�
 
 LINK_MAX_CHARS = 9000
 
+BLOCKED_HOSTS = {"localhost", "metadata", "metadata.google.internal", "instance-data", "169.254.169.254"}
+
+
+def url_is_public(url):
+    """حماية SSRF: http(s) بس، والمضيف لازم يتفك لعناوين عامة مش داخلية."""
+    try:
+        p = urllib.parse.urlparse(url)
+    except Exception:
+        return False
+    if p.scheme not in ("http", "https"):
+        return False
+    host = (p.hostname or "").strip().lower()
+    if not host or host in BLOCKED_HOSTS or host.endswith(".local") or host.endswith(".internal"):
+        return False
+    try:
+        infos = socket.getaddrinfo(host, p.port or (443 if p.scheme == "https" else 80),
+                                   proto=socket.IPPROTO_TCP)
+    except Exception:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(str(info[4][0]).split("%")[0])
+        except ValueError:
+            return False
+        if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+                or ip.is_multicast or ip.is_unspecified):
+            return False
+    return True
+
+
+class _SafeRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not url_is_public(newurl):
+            print("fetch blocked redirect", newurl[:80], flush=True)
+            raise urllib.error.URLError("blocked-redirect")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+SAFE_OPENER = urllib.request.build_opener(_SafeRedirect)
+
+
 def http_get(url, timeout=25, limit=600000):
+    if not url_is_public(url):
+        print("fetch blocked url", str(url)[:90], flush=True)
+        raise ValueError("blocked-url")
     req = urllib.request.Request(url, headers={
         "User-Agent": "Mozilla/5.0 (compatible; RafeeqBot/1.0; +https://rafeeq-bot.onrender.com)",
         "Accept-Language": "ar,en;q=0.8"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with SAFE_OPENER.open(req, timeout=timeout) as r:
         raw = r.read(limit)
         charset = r.headers.get_content_charset() or "utf-8"
     return raw.decode(charset, "replace")
@@ -2111,6 +2161,30 @@ def allow(key, session):
         if len(day) >= 400:
             return False
         day.append(now)
+        if len(RATE) > 4000:
+            for k in list(RATE.keys())[:1500]:
+                RATE.pop(k, None)
+    return True
+
+
+IP_RATE = {}
+IP_LOCK = threading.Lock()
+
+
+def ip_allow(ip, bucket, limit, window):
+    """حد لكل IP على المسارات العامة (الوِجت والتسجيل)."""
+    now = time.time()
+    with IP_LOCK:
+        k = bucket + "|" + str(ip)
+        lst = [t for t in IP_RATE.get(k, []) if now - t < window]
+        if len(lst) >= limit:
+            IP_RATE[k] = lst
+            return False
+        lst.append(now)
+        IP_RATE[k] = lst
+        if len(IP_RATE) > 5000:
+            for kk in list(IP_RATE.keys())[:1000]:
+                IP_RATE.pop(kk, None)
     return True
 
 REGISTER_PAGE = """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
@@ -2198,6 +2272,8 @@ def make_client(form):
     return code, client
 
 def register(form):
+    if len(pending_clients()) >= 25:
+        return None, None, "فيه طلبات تسجيل كتير مستنية المراجعة دلوقتي. جرب تاني بعد شوية."
     code, client = make_client(form)
     if not code:
         return None, None, client
@@ -3126,6 +3202,9 @@ def handle(msg):
                 title, body = fetch_page(urls[0])
             except Exception as e:
                 print("fetch error", type(e).__name__, flush=True)
+                if "blocked" in str(e):
+                    send(chat_id, "اللينك ده مش مسموح أفتحه (عنوان داخلي). ابعت لينك عادي من النت.")
+                    return
             print("link in", uid, urls[0][:80], flush=True)
             if len(body) < 200:
                 send(chat_id, "معلش، مش قادر أفتح اللينك ده (ممكن يكون مقفول أو محتاج تسجيل دخول). "
@@ -3295,6 +3374,11 @@ class H(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b""
         if path == "/register":
+            ip = self.client_address[0] if self.client_address else "?"
+            if not ip_allow(ip, "reg", 3, 3600):
+                self._send(429, "<html dir=rtl><body style='font-family:sans-serif;background:#0d1117;color:#e6edf3;padding:24px'>"
+                                "محاولات تسجيل كتير من الشبكة دي. جرب تاني بعد ساعة.</body></html>")
+                return
             form = urllib.parse.parse_qs(raw.decode("utf-8", "replace"))
             code, client, err = register(form)
             if err:
@@ -3310,6 +3394,11 @@ class H(BaseHTTPRequestHandler):
             self._send(200, page)
             return
         if path == "/api/chat":
+            ip = self.client_address[0] if self.client_address else "?"
+            if not ip_allow(ip, "chat", 60, 3600):
+                self._send(200, json.dumps({"reply": "معلش، الرسايل كتير من الشبكة دي دلوقتي. جرب بعد شوية."}, ensure_ascii=False),
+                           "application/json; charset=utf-8")
+                return
             try:
                 data = json.loads(raw.decode("utf-8", "replace") or "{}")
             except Exception:
