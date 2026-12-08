@@ -1,4 +1,4 @@
-import os, json, time, threading, urllib.request, urllib.error, urllib.parse, secrets, html, re, base64, hashlib, shutil, subprocess, wave, io
+import os, json, time, threading, urllib.request, urllib.error, urllib.parse, secrets, html, html.parser, re, base64, hashlib, shutil, subprocess, wave, io
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
@@ -380,6 +380,153 @@ MEDIA_MAX_BYTES = 9 * 1024 * 1024
 MEDIA_PROMPT = ("حلل الملف اللي بعتهولي بالتفصيل. لو فاتورة أو إيصال: طلع الأرقام والتاريخ والبنود "
                 "والإجمالي، وقولي لو فيه حاجة غلط أو ناقصة. لو سكرين شوت: اشرح اللي فيه خطوة بخطوة. "
                 "لو صفحة أو مستند: لخص المهم فيه. اكتب بالعامية المصرية، ومختصر ومفيد.")
+
+LINK_MAX_CHARS = 9000
+
+def http_get(url, timeout=25, limit=600000):
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (compatible; RafeeqBot/1.0; +https://rafeeq-bot.onrender.com)",
+        "Accept-Language": "ar,en;q=0.8"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read(limit)
+        charset = r.headers.get_content_charset() or "utf-8"
+    return raw.decode(charset, "replace")
+
+class _PageText(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.skip = 0
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style", "noscript", "svg"):
+            self.skip += 1
+        elif tag in ("p", "div", "br", "li", "h1", "h2", "h3", "tr", "section", "article"):
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style", "noscript", "svg") and self.skip:
+            self.skip -= 1
+
+    def handle_data(self, data):
+        if not self.skip and data.strip():
+            self.parts.append(data.strip() + " ")
+
+def page_text(raw):
+    parser = _PageText()
+    try:
+        parser.feed(raw)
+    except Exception:
+        pass
+    text = re.sub(r"[ \t]+", " ", "".join(parser.parts))
+    text = re.sub(r"\n{2,}", "\n", text)
+    return text.strip()
+
+def fetch_page(url):
+    raw = http_get(url)
+    title = ""
+    m = re.search(r"<title[^>]*>(.*?)</title>", raw, re.S | re.I)
+    if m:
+        title = html.unescape(re.sub(r"\s+", " ", m.group(1))).strip()[:160]
+    return title, page_text(raw)[:LINK_MAX_CHARS]
+
+def ask_once(system, prompt, temperature=0.4, max_tokens=900):
+    """One-shot model call with no chat history."""
+    body = {"system_instruction": {"parts": [{"text": system}]},
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens}}
+    order = ([GOOD["m"]] if GOOD["m"] else []) + [m for m in MODELS if m != GOOD["m"]]
+    for model in order:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
+        try:
+            d = call(url, body, timeout=90)
+            reply = (d["candidates"][0]["content"]["parts"][0].get("text") or "").strip()
+            if len(reply) > 1:
+                return reply
+            print("once", model, "empty", flush=True)
+        except urllib.error.HTTPError as e:
+            print("once", model, "HTTP", e.code, flush=True)
+        except Exception as e:
+            print("once", model, type(e).__name__, flush=True)
+    return None
+
+def ddg_search(q, limit=5):
+    """Free fallback: DuckDuckGo instant answers, then Arabic Wikipedia search."""
+    out = []
+    try:
+        u = "https://api.duckduckgo.com/?format=json&no_html=1&skip_disambig=1&q=" + urllib.parse.quote(q)
+        d = json.loads(http_get(u, timeout=15))
+        if d.get("AbstractText"):
+            out.append((d.get("Heading") or q, d.get("AbstractURL") or ("https://duckduckgo.com/?q=" + urllib.parse.quote(q))))
+        for t in (d.get("RelatedTopics") or []):
+            if t.get("FirstURL") and len(out) < limit:
+                out.append(((t.get("Text") or "")[:70], t["FirstURL"]))
+    except Exception as e:
+        print("ddg instant error", type(e).__name__, flush=True)
+    if len(out) < limit:
+        try:
+            u = ("https://ar.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit="
+                 + str(limit) + "&srsearch=" + urllib.parse.quote(q))
+            d = json.loads(http_get(u, timeout=15))
+            for it in (d.get("query", {}).get("search") or []):
+                title = it.get("title") or ""
+                if title:
+                    out.append((title, "https://ar.wikipedia.org/wiki/" + urllib.parse.quote(title.replace(" ", "_"))))
+                if len(out) >= limit:
+                    break
+        except Exception as e:
+            print("wiki search error", type(e).__name__, flush=True)
+    return out[:limit]
+
+def search_web(q):
+    """Fresh answer with sources: Gemini grounding first, DuckDuckGo as fallback."""
+    body = {"contents": [{"role": "user", "parts": [{"text": q}]}],
+            "tools": [{"google_search": {}}],
+            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 900}}
+    order = ([GOOD["m"]] if GOOD["m"] else []) + [m for m in MODELS if m != GOOD["m"]]
+    for model in order:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
+        try:
+            d = call(url, body, timeout=90)
+            cand = (d.get("candidates") or [{}])[0]
+            parts = (cand.get("content") or {}).get("parts") or []
+            reply = "".join(p.get("text", "") for p in parts).strip()
+            srcs = []
+            for ch in ((cand.get("groundingMetadata") or {}).get("groundingChunks") or []):
+                web = ch.get("web") or {}
+                if web.get("uri"):
+                    srcs.append((web.get("title") or web["uri"], web["uri"]))
+            if reply:
+                print("search out", model, len(reply), len(srcs), flush=True)
+                return reply, srcs
+        except urllib.error.HTTPError as e:
+            print("search", model, "HTTP", e.code, flush=True)
+        except Exception as e:
+            print("search", model, type(e).__name__, flush=True)
+    try:
+        hits = ddg_search(q)
+    except Exception as e:
+        print("ddg error", type(e).__name__, flush=True)
+        hits = []
+    if not hits:
+        return None, []
+    print("search fallback", len(hits), flush=True)
+    for title, link in hits[:2]:
+        try:
+            ptitle, body = fetch_page(link)
+        except Exception as e:
+            print("fallback fetch error", type(e).__name__, flush=True)
+            continue
+        if len(body) < 200:
+            continue
+        answer = ask_once("انت مساعد بيجاوب بالعامية المصرية بمصدر واضح.",
+                          "ده نص صفحة (" + link + "):\n\n" + body + "\n\n---\nسؤال المستخدم: " + q
+                          + "\n\nجاوب من النص في حدود ٥ سطور، واذكر المصدر في الآخر: " + link, 0.3, 700)
+        if answer and len(answer) > 60:
+            low_a = answer.lower()
+            if not any(bad in answer for bad in ("مفيش فيه", "لا يوجد", "مش موجود", "مفيش أي معلومات", "لا يحتوي")):
+                return answer, hits
+    return "", hits
 
 def ask_gemini_media(system, question, mime, data):
     """Read a photo or PDF with Gemini and answer about it."""
@@ -1525,6 +1672,63 @@ def handle(msg):
         if text.startswith("/"):
             send(chat_id, "الأمر ده مش معروف عندي.\n" + owner_help_short())
             return
+
+    urls = re.findall(r"https?://[^\s<>\"']{10,}", text)
+    low_t = text.strip().lower()
+    wants_search = (low_t.startswith("/search") or low_t.startswith("ابحث") or low_t.startswith("بحث عن")
+                    or "أحدث سعر" in text or "آخر الأخبار" in text or "اخر الاخبار" in text)
+    if (urls and len(text) < 500) or wants_search:
+        if owner and str(chat_id) not in bindings:
+            lcode, lsystem = "owner", SYSTEM_OWNER
+        else:
+            lcode, lclient = client_for(chat_id)
+            if not is_approved(lclient):
+                send(chat_id, PENDING_MSG)
+                return
+            lsystem = customer_system(lclient, mem_block(lcode, chat_id))
+        reply = None
+        if urls:
+            question = re.sub(r"https?://\S+", "", text).strip()
+            title, body = "", ""
+            try:
+                title, body = fetch_page(urls[0])
+            except Exception as e:
+                print("fetch error", type(e).__name__, flush=True)
+            print("link in", uid, urls[0][:80], flush=True)
+            if len(body) < 200:
+                send(chat_id, "معلش، مش قادر أفتح اللينك ده (ممكن يكون مقفول أو محتاج تسجيل دخول). "
+                              "ابعتلي لينك تاني أو الصق النص وأنا ألخصه.")
+                return
+            prompt = ("ده نص صفحة من الإنترنت (" + urls[0] + (" — " + title if title else "") + "):\n\n"
+                      + body + "\n\n---\nسؤال المستخدم: " + (question or "لخص أهم حاجة في الصفحة.")
+                      + "\n\nاكتب بالعامية المصرية في حدود ٦ سطور، وفي آخر الرد سطر: المصدر: " + urls[0])
+            reply = ask_once(lsystem, prompt, 0.4, 900)
+        else:
+            q = re.sub(r"^/(search|بحث)\s*", "", text.strip())
+            q = re.sub(r"^(ابحث|بحث عن)\s*", "", q).strip() or text.strip()
+            print("search in", uid, q[:80], flush=True)
+            reply, srcs = search_web(q)
+            if reply is None and not srcs:
+                send(chat_id, "معلش، البحث مش راضي يشتغل دلوقتي. جرب تاني بعد شوية.")
+                return
+            if reply:
+                seen = []
+                for t, u in srcs:
+                    if u not in [x[1] for x in seen]:
+                        seen.append((t, u))
+                if seen:
+                    reply = reply + "\n\nالمصادر:\n" + "\n".join("• " + str(t)[:60] + " — " + u for t, u in seen[:4])
+            else:
+                reply = ("مش لاقي إجابة مؤكدة في المصادر المجانية المتاحة دلوقتي. دي أقرب نتايج:\n"
+                         + "\n".join("• " + t + " — " + u for t, u in srcs[:4])
+                         + "\n\nلو عايز رقم لحظي (سعر عملة أو سعر منتج) قولي وأنا أحاول تاني بعد شوية.")
+        if reply is None:
+            send(chat_id, "معلش، مقدرتش أطلع نتيجة من ده. جرب تاني.")
+            return
+        print("out", uid, lcode, "link" if urls else "search", reply[:120].replace("\n", " "), flush=True)
+        mem_add(lcode, chat_id, user.get("first_name"), text, reply)
+        send_reply(chat_id, reply, lcode, str(chat_id), voice_on() or wants_voice(text))
+        return
 
     if gen_files and gen_files.wants_file(text):
         f_owner = owner and str(chat_id) not in bindings
