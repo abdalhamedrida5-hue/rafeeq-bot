@@ -435,6 +435,9 @@ def publish(pending, gh):
         raise DevError("not-staged")
     if gh is None:
         raise DevError("no-token")
+    cur = gh.branch_sha("main")
+    if pending.get("base_sha") and cur != pending["base_sha"]:
+        raise DevError("main-moved")
     tag = "backup-" + time.strftime("%Y%m%d-%H%M%S")
     gh.tag(tag, pending["base_sha"])
     sha = gh.branch_sha(pending["branch"])
@@ -448,3 +451,4 @@ def rollback(gh, tag_name):
     sha = gh.call("GET", "/git/ref/tags/" + tag_name)["object"]["sha"]
     gh.move_branch("main", sha)
     return {"tag": tag_name, "sha": sha[:7]}
+
