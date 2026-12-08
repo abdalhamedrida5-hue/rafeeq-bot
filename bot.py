@@ -642,6 +642,170 @@ def ask_gemini_media(system, question, mime, data):
             print("media", model, type(e).__name__, flush=True)
     return None
 
+# ================= حاسبة وترجمة وتواريخ فورية =================
+MONTHS_AR = {"يناير": 1, "فبراير": 2, "مارس": 3, "ابريل": 4, "أبريل": 4, "مايو": 5, "يونيو": 6,
+             "يوليو": 7, "اغسطس": 8, "أغسطس": 8, "سبتمبر": 9, "اكتوبر": 10, "أكتوبر": 10,
+             "نوفمبر": 11, "ديسمبر": 12}
+CUR_AR = {"دولار": "USD", "دولارات": "USD", "جنيه": "EGP", "جنيهات": "EGP", "يورو": "EUR",
+          "ريال": "SAR", "درهم": "AED", "استرليني": "GBP", "باوند": "GBP", "دينار": "KWD",
+          "ليرة": "TRY", "usd": "USD", "egp": "EGP", "eur": "EUR", "sar": "SAR",
+          "aed": "AED", "gbp": "GBP", "try": "TRY", "kwd": "KWD", "dollar": "USD", "pound": "GBP"}
+
+
+def _fmt(v):
+    try:
+        if abs(float(v) - round(float(v))) < 1e-9:
+            return "{:,}".format(int(round(float(v))))
+        return ("%.2f" % float(v)).rstrip("0").rstrip(".")
+    except Exception:
+        return str(v)
+
+
+def fx_rates(base):
+    key = "rafeeq:fx:" + base
+    raw = store_get(key)
+    if raw:
+        try:
+            got = json.loads(raw)
+            if got.get("r") and time.time() - float(got.get("t") or 0) < 3600:
+                return got["r"]
+        except Exception:
+            pass
+    try:
+        d = json.loads(http_get("https://open.er-api.com/v6/latest/" + base, timeout=12))
+        rates = d.get("rates") or {}
+        if rates:
+            store_set(key, json.dumps({"t": int(time.time()), "r": rates}))
+            print("fx ok", base, len(rates), flush=True)
+            return rates
+    except Exception as e:
+        print("fx error", type(e).__name__, flush=True)
+    return {}
+
+
+def fx_convert(text):
+    t = _ar_digits(text or "")
+    m = re.search(r"(\d+(?:[\.,]\d+)?)", t)
+    if not m:
+        return None
+    amount = float(m.group(1).replace(",", ""))
+    low = t.lower()
+    found = []
+    for w, code in CUR_AR.items():
+        i = low.find(w)
+        if i >= 0 and code not in [c for _, c in found]:
+            found.append((i, code))
+    found.sort()
+    if len(found) < 2:
+        return None
+    base, quote = found[0][1], found[1][1]
+    rates = fx_rates(base)
+    if not rates or quote not in rates:
+        return None
+    try:
+        val = amount * float(rates[quote])
+    except Exception:
+        return None
+    return _fmt(amount) + " " + base + " = " + _fmt(val) + " " + quote + " (سعر تقريبي، بيتحدث كل ساعة)"
+
+
+def calc_fast(text):
+    t = _ar_digits(text or "")
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(?:٪|%|بالمية|في المية|فالمية)\s*(?:من)?\s*(\d+(?:\.\d+)?)", t)
+    if m:
+        a, b = float(m.group(1)), float(m.group(2))
+        return _fmt(a) + "٪ من " + _fmt(b) + " = " + _fmt(a * b / 100.0)
+    asked = any(w in t for w in ("احسب", "كام", "يساوي", "=", "×", "÷", "*", "+", "ناقص", "زائد"))
+    if not asked:
+        return None
+    expr = re.sub(r"[^\d\+\-\*/\.\(\)\s]", " ", t)
+    expr = re.sub(r"\s+", " ", expr).strip()
+    if not expr or len(expr) > 60 or not re.search(r"[\+\-\*/]", expr):
+        return None
+    if not re.search(r"\d\s*[\+\-\*/]\s*\d", expr):
+        return None
+    v = _eval_expr(expr, {})
+    if v is None:
+        return None
+    return expr.strip() + " = " + _fmt(v)
+
+
+def _date_of(text):
+    t = _ar_digits(text or "")
+    now = _cairo_now()
+    m = re.search(r"(\d{1,2})\s*[/\-]\s*(\d{1,2})(?:\s*[/\-]\s*(\d{2,4}))?", t)
+    if m:
+        d, mo = int(m.group(1)), int(m.group(2))
+        y = int(m.group(3)) if m.group(3) else now.year
+        if y < 100:
+            y += 2000
+        try:
+            return datetime.datetime(y, mo, d, tzinfo=now.tzinfo)
+        except Exception:
+            return None
+    m = re.search(r"(\d{1,2})\s+(" + "|".join(MONTHS_AR.keys()) + r")", t)
+    if m:
+        try:
+            return datetime.datetime(now.year, MONTHS_AR[m.group(2)], int(m.group(1)), tzinfo=now.tzinfo)
+        except Exception:
+            return None
+    return None
+
+
+def date_fast(text):
+    t = _ar_digits(text or "")
+    now = _cairo_now()
+    if re.search(r"(النهاردة|اليوم)\s*(?:كام|تاريخ|ايه|إيه)|تاريخ النهاردة|كام النهاردة", t):
+        return "النهاردة " + now.strftime("%A %d/%m/%Y") + " (توقيت القاهرة)"
+    d = _date_of(t)
+    if d is not None:
+        if re.search(r"يوم\s*(?:ايه|إيه)|ايه\s*يوم|إيه\s*يوم|هيكون\s*يوم", t):
+            return d.strftime("%d/%m/%Y") + " يوم " + d.strftime("%A")
+        if re.search(r"باقي|فاضل", t):
+            days = (d.date() - now.date()).days
+            if days >= 0:
+                return "باقي " + str(days) + " يوم على " + d.strftime("%d/%m/%Y")
+            return "فات " + str(-days) + " يوم على " + d.strftime("%d/%m/%Y")
+    m = re.search(r"بعد\s*(\d+)\s*(يوم|أيام|ايام|اسبوع|أسبوع|اسابيع|أسابيع|شهر|شهور|سنة|سنين)", t)
+    if m:
+        n, unit = int(m.group(1)), m.group(2)
+        if "يوم" in unit or "ايام" in unit:
+            d2 = now + datetime.timedelta(days=n)
+        elif "سبوع" in unit or "سابيع" in unit:
+            d2 = now + datetime.timedelta(weeks=n)
+        elif "شهر" in unit:
+            d2 = now + datetime.timedelta(days=30 * n)
+        else:
+            d2 = now + datetime.timedelta(days=365 * n)
+        return "بعد " + str(n) + " " + unit + " يبقى " + d2.strftime("%A %d/%m/%Y")
+    return None
+
+
+def translate_fast(text):
+    t = (text or "").strip()
+    low = t.lower()
+    if not (low.startswith("ترجم") or low.startswith("translate") or low.startswith("ترجمه")):
+        return None
+    if len(t) < 8:
+        return None
+    out = ask_once("انت مترجم محترف. ترجم النص اللي جاي للغة المطلوبة: لو المستخدم حدد لغة التزم بيها، "
+                   "ولو محددش ترجم للإنجليزي لو النص عربي، وللعربي لو النص إنجليزي. "
+                   "رجّع الترجمة بس من غير شرح ولا مقدمات، وحافظ على التنسيق.", t, 0.2, 700)
+    return out
+
+
+def instant_reply(text):
+    for fn in (translate_fast, date_fast, fx_convert, calc_fast):
+        try:
+            r = fn(text)
+        except Exception as e:
+            print("instant error", getattr(fn, "__name__", "?"), type(e).__name__, flush=True)
+            r = None
+        if r:
+            return r
+    return None
+
+
 # ================= Excel / CSV: قراءة وتعديل =================
 SHEET_MAX_BYTES = 600 * 1024
 SHEET_TTL = 45 * 60
@@ -2295,6 +2459,16 @@ def handle(msg):
         if text.startswith("/"):
             send(chat_id, "الأمر ده مش معروف عندي.\n" + owner_help_short())
             return
+
+    ir = instant_reply(text)
+    if ir:
+        icode, _isys = resolve_ctx(chat_id, owner)
+        if not icode:
+            return
+        mem_add(icode, chat_id, user.get("first_name"), text, ir)
+        print("out", uid, icode, "instant", ir[:100].replace("\n", " "), flush=True)
+        send_reply(chat_id, ir, icode, str(chat_id), voice_on() or wants_voice(text))
+        return
 
     urls = re.findall(r"https?://[^\s<>\"']{10,}", text)
     low_t = text.strip().lower()
