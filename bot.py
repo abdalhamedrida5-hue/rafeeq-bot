@@ -2986,7 +2986,12 @@ def handle_deploy(chat_id, text):
         rep = devmode.publish(pending, gh)
     except Exception as e:
         print("dev publish error", type(e).__name__, str(e)[:90], flush=True)
-        send(chat_id, "النشر فشل (" + type(e).__name__ + "). النسخة الحالية زي ما هي.")
+        why = str(e)
+        if "main-moved" in why:
+            send(chat_id, "مش هنشر: الكود على main اتغير بعد ما جهزت التعديل (فيه شغل تاني اتنشر). "
+                          "ده حماية عشان النشر ميرجّعش الموقع لنسخة قديمة. اطلب التعديل تاني وأنا أجهزه من جديد.")
+        else:
+            send(chat_id, "النشر فشل (" + type(e).__name__ + "). النسخة الحالية زي ما هي.")
         return
     dev_bump("deploy")
     dev_clear_pending()
