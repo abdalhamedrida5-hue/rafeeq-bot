@@ -617,6 +617,11 @@ def ask_gemini(key, system, text):
                     print("gemini", model, "empty reply", flush=True)
                     reply = None
                     continue
+                if _fr in ("MAX_TOKENS", "OTHER") and len(reply) < 80:
+                    print("gemini", model, "truncated", len(reply), _fr, flush=True)
+                    body["generationConfig"]["maxOutputTokens"] = 4096
+                    reply = None
+                    continue
                 GOOD["m"] = model
                 break
             except urllib.error.HTTPError as e:
