@@ -3482,6 +3482,153 @@ def device_cmd(chat_id, arg):
     send(chat_id, "أوامر الأجهزة: /device add | list | show IMEI | sell IMEI | السعر")
 
 
+# ---------------- أدوات العقول: 3D / أوتوكاد / محاسبة ----------------
+def _num(s, default=None):
+    try:
+        return float(str(s).replace(",", "").strip())
+    except Exception:
+        return default
+
+
+def model_cmd(chat_id, arg):
+    if not is_owner_chat(chat_id):
+        sec_log("refused", chat_id, arg, "غير المالك - 3d")
+        send(chat_id, "أدوات التصميم متاحة لصاحب البوت بس.")
+        return
+    M = brains.load("design3d") if brains else None
+    if not M:
+        send(chat_id, "عقل التصميم مش متحمّل.")
+        return
+    parts = (arg or "").split()
+    if not parts:
+        send(chat_id, "الصيغة: /model box 100x60x30 [سمك=2] | cyl 20x80 | sphere 25")
+        return
+    kind = parts[0].lower()
+    dims, wall = [], 0.0
+    for p in parts[1:]:
+        if p.startswith("سمك=") or p.startswith("wall="):
+            wall = _num(p.split("=", 1)[1], 0.0) or 0.0
+        else:
+            dims += [_num(x, 0.0) or 0.0 for x in p.lower().split("x") if x]
+    try:
+        tris, label = M.build(kind, dims, wall)
+    except Exception as e:
+        send(chat_id, "مش قادر أعمل المجسم: " + str(e)[:80])
+        return
+    st = M.stats(tris)
+    data = M.stl_bytes(tris, "rafeeq")
+    send(chat_id, "المجسم: " + label + "\nمثلثات: " + str(st["triangles"])
+                  + "\nالمقاس: " + " × ".join(str(x) for x in st["size_mm"]) + " مم")
+    try:
+        tg_upload(chat_id, "sendDocument", "document", "model_%s.stl" % kind, "model/stl", data,
+                  caption="STL جاهز للطباعة أو الفتح في أي برنامج 3D")
+    except Exception as e:
+        print("stl upload error", type(e).__name__, flush=True)
+        send(chat_id, "الملف اتولد بس مش عارف أبعته دلوقتي.")
+    sec_log("model", "owner", kind, str(st["size_mm"]))
+
+
+def plan_cmd(chat_id, arg):
+    if not is_owner_chat(chat_id):
+        sec_log("refused", chat_id, arg, "غير المالك - plan")
+        send(chat_id, "أدوات المخططات متاحة لصاحب البوت بس.")
+        return
+    A = brains.load("autocad") if brains else None
+    if not A:
+        send(chat_id, "عقل الأوتوكاد مش متحمّل.")
+        return
+    raw = (arg or "").strip()
+    if not raw:
+        send(chat_id, "الصيغة: /plan 6x8 [سمك=0.2] [| غرفة 3.2x4 ; حمام 2.4x3]")
+        return
+    head, _, rest = raw.partition("|")
+    toks = head.split()
+    dims = [_num(x, 0.0) or 0.0 for x in toks[0].lower().split("x") if x] if toks else []
+    if len(dims) < 2 or dims[0] <= 0 or dims[1] <= 0:
+        send(chat_id, "اكتب المقاس كده: /plan 6x8")
+        return
+    wall = 0.2
+    for t in toks[1:]:
+        if t.startswith("سمك="):
+            wall = _num(t.split("=", 1)[1], 0.2) or 0.2
+    rooms = []
+    for chunk in rest.split(";"):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        bits = chunk.split()
+        rd = [_num(x, 0.0) or 0.0 for x in bits[0].lower().split("x") if x] if bits else []
+        if len(rd) == 2 and rd[0] > 0 and rd[1] > 0:
+            rooms.append((rd[0], rd[1], " ".join(bits[1:]) or "غرفة"))
+    dxf = A.plan_dxf(dims[0], dims[1], wall, rooms, "مخطط %.1f×%.1f" % (dims[0], dims[1]))
+    tk = A.takeoff(dims[0], dims[1], wall)
+    send(chat_id, "المخطط: %.1f × %.1f م\n" % (dims[0], dims[1])
+                  + "\n".join("- " + k + ": " + str(v) for k, v in tk.items()))
+    try:
+        tg_upload(chat_id, "sendDocument", "document", "plan_%gx%g.dxf" % (dims[0], dims[1]), "image/vnd.dxf",
+                  dxf.encode("utf-8"), caption="DXF يفتح في أوتوكاد وكل البرامج المجانية")
+    except Exception as e:
+        print("dxf upload error", type(e).__name__, flush=True)
+        send(chat_id, "الملف اتولد بس مش عارف أبعته دلوقتي.")
+    sec_log("plan", "owner", "%gx%g" % (dims[0], dims[1]), "rooms=%d" % len(rooms))
+
+
+def budget_cmd(chat_id, arg):
+    if not is_owner_chat(chat_id):
+        sec_log("refused", chat_id, arg, "غير المالك - budget")
+        send(chat_id, "أدوات المحاسبة متاحة لصاحب البوت بس.")
+        return
+    C = brains.load("accounting") if brains else None
+    if not C:
+        send(chat_id, "عقل المحاسبة مش متحمّل.")
+        return
+    vals = {}
+    for chunk in (arg or "").split("|"):
+        if "=" in chunk:
+            k, v = chunk.split("=", 1)
+            vals[k.strip().lower()] = _num(v, None)
+    rev = vals.get("إيرادات", vals.get("revenue"))
+    cogs = vals.get("تكلفة_مبيعات", vals.get("cogs", 0)) or 0
+    opex = vals.get("مصاريف", vals.get("opex", 0)) or 0
+    tax = vals.get("ضريبة", vals.get("tax", 0)) or 0
+    if rev is None:
+        send(chat_id, "الصيغة: /budget إيرادات=100000 | تكلفة_مبيعات=60000 | مصاريف=25000 | ضريبة=14")
+        return
+    rows = C.income_statement(rev, cogs, opex, tax)
+    send(chat_id, "قائمة الدخل:\n" + "\n".join("- " + k + ": " + ("{:,.2f}".format(v) if isinstance(v, (int, float)) else str(v))
+                                                for k, v in rows.items()))
+    if gen_files:
+        try:
+            kind, fn, mime, data = gen_files.build(C.xlsx_spec(rows, "قائمة الدخل"))
+            tg_upload(chat_id, "sendDocument", "document", fn, mime, data, caption="قائمة الدخل Excel")
+        except Exception as e:
+            print("budget xlsx error", type(e).__name__, flush=True)
+    sec_log("budget", "owner", "rev=%s" % rev, "net=%s" % rows.get("صافي الربح"))
+
+
+def be_cmd(chat_id, arg):
+    if not is_owner_chat(chat_id):
+        send(chat_id, "أدوات المحاسبة متاحة لصاحب البوت بس.")
+        return
+    C = brains.load("accounting") if brains else None
+    if not C:
+        send(chat_id, "عقل المحاسبة مش متحمّل.")
+        return
+    vals = {}
+    for chunk in (arg or "").split("|"):
+        if "=" in chunk:
+            k, v = chunk.split("=", 1)
+            vals[k.strip().lower()] = _num(v, None)
+    fixed = vals.get("ثابت", vals.get("fixed"))
+    price = vals.get("سعر", vals.get("price"))
+    var = vals.get("متغير", vals.get("var"))
+    if None in (fixed, price, var):
+        send(chat_id, "الصيغة: /be ثابت=20000 | سعر=100 | متغير=60")
+        return
+    rows = C.break_even(fixed, price, var)
+    send(chat_id, "\n".join("- " + k + ": " + str(v) for k, v in rows.items()))
+
+
 def kb_start(chat_id, arg):
     if not brains:
         send(chat_id, "قاعدة المعرفة مش متحمّلة على السيرفر.")
@@ -3503,9 +3650,9 @@ def handle(msg):
         return
     text = msg.get("text")
     print("in", uid, "owner" if owner else "guest", (text or "")[:90].replace("\n", " "), flush=True)
-    if not owner and text is not None and (sec_is_request(text) or re.match(r"^/(sec|asset|hardening|harden|seclog|probe|retest|report|device)\b", text.strip(), re.I)):
+    if not owner and text is not None and (sec_is_request(text) or re.match(r"^/(sec|asset|hardening|harden|seclog|probe|retest|report|device|model|plan|budget|be)\b", text.strip(), re.I)):
         sec_log("refused", uid, text[:100], "طلب أدوات أمنية من غير المالك")
-        send(chat_id, "أدوات الفحص والاختبار الأمني متاحة لصاحب البوت بس، مش للعملاء. لو محتاج تأمين موقعك، كلم عبد الحميد وهو اللي يقدر يساعدك فيه.")
+        send(chat_id, "الأوامر والأدوات دي متاحة لصاحب النشاط بس. لو محتاج خدمة من خدماتنا، اسألني وأنا أساعدك.")
         return
     from_voice = False
     vmsg = msg.get("voice") or msg.get("audio") or msg.get("video_note") or {}
@@ -3882,6 +4029,18 @@ def handle(msg):
             return
         if low.startswith("/kb"):
             kb_start(chat_id, low[3:].strip())
+            return
+        if low.startswith("/model") or low.startswith("/موديل"):
+            model_cmd(chat_id, low.split(None, 1)[1].strip() if " " in low else "")
+            return
+        if low.startswith("/plan") or low.startswith("/مخطط"):
+            plan_cmd(chat_id, low.split(None, 1)[1].strip() if " " in low else "")
+            return
+        if low.startswith("/budget") or low.startswith("/ميزانية"):
+            budget_cmd(chat_id, low.split(None, 1)[1].strip() if " " in low else "")
+            return
+        if low.startswith("/be ") or low == "/be" or low.startswith("/تعادل"):
+            be_cmd(chat_id, low.split(None, 1)[1].strip() if " " in low else "")
             return
         if low.startswith("/device") or low.startswith("/جهاز"):
             device_cmd(chat_id, low.split(None, 1)[1].strip() if " " in low else "")
