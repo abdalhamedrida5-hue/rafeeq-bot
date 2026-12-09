@@ -1485,13 +1485,45 @@ VOICE_PERFORMANCE = (
 )
 
 
-VOICE_SAY_ONLY = " Say only the text after the colon, and nothing else: "
+def _tts_pcm(text, voice, style=""):
+    """Gemini TTS: تعليمات الأداء بتروح في system_instruction عشان متتنطقش — اللي بيتكلم هو نص الرد بس."""
+    import bot as _b
+    plain = {"contents": [{"parts": [{"text": text}]}],
+             "generationConfig": {"responseModalities": ["AUDIO"],
+                                  "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}}}
+    bodies = []
+    if style:
+        styled = json.loads(json.dumps(plain))
+        styled["system_instruction"] = {"parts": [{"text": style}]}
+        bodies.append(("styled", styled))
+    bodies.append(("plain", plain))
+    last = None
+    for kind, body in bodies:
+        for model in _b.VOICE_TTS_MODELS:
+            url = ("https://generativelanguage.googleapis.com/v1beta/models/" + model
+                   + ":generateContent?key=" + _b.GEMINI_KEY)
+            try:
+                d = _b.call(url, body, timeout=120)
+                part = d["candidates"][0]["content"]["parts"][0]
+                print("tts gemini", kind, model, flush=True)
+                return base64.b64decode(part["inlineData"]["data"]), model
+            except urllib.error.HTTPError as e:
+                last = e
+                print("tts gemini http", e.code, kind, model, flush=True)
+                break
+            except Exception as e:
+                last = e
+                print("tts gemini err", type(e).__name__, kind, model, flush=True)
+                break
+    if last:
+        raise last
+    raise RuntimeError("tts failed")
 
 
 def tts_gemini(text, gender="male"):
     """الصوت الأساسي: Gemini TTS بصوت Achird (نفس الصوت اللي المستخدم سمعه) مع تعليمات الأداء."""
     import bot as _b
-    pcm, _model = _b.tts_pcm(text, "Achird", VOICE_PERFORMANCE + VOICE_SAY_ONLY)
+    pcm, _model = _tts_pcm(text, "Achird", VOICE_PERFORMANCE)
     ogg = _b.wav_to_ogg(_b.pcm_wav(pcm))
     if ogg:
         return ogg, "audio/ogg", "gemini:Achird"
