@@ -239,6 +239,18 @@ def log_event(uid, kind, detail=""):
         pass
 
 
+CODE_REQUEST_WORDS = ("تعدل كودك", "تعدّل كودك", "عدل كودك", "عدّل كودك", "غير كودك", "غيّر كودك",
+                      "طور نفسك", "طوّر نفسك", "تطور نفسك", "طور كودك", "تطور كودك", "تضيف لنفسك",
+                      "تعدل نفسك", "عدل نفسك", "انشر الكود", "نشر الكود", "deploy", "rollback",
+                      "تعديل الكود", "عدل ملفاتك", "غيّر ملفاتك")
+
+
+def _code_request(text):
+    """طلب تعديل كود/نشر من مستخدم مش مالك — بيترفض قبل ما يوصل للموديل."""
+    low = (text or "").lower()
+    return any(w in low for w in CODE_REQUEST_WORDS)
+
+
 def owner_only(u):
     """طبقة صلاحيات المالك: هو الحساب الوحيد المسموح له بالأوامر الحساسة."""
     return bool(u) and is_admin(u)
@@ -1465,6 +1477,11 @@ def _handle(h, method, path, raw):
         text = (js.get("message") or form.get("message") or "").strip()[:2000]
         if not text:
             _respond(h, 400, json.dumps({"error": "مفيش رسالة"}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        if not owner_only(u) and _code_request(text):
+            audit_denied(u["email"], "chat_code_request", text[:80])
+            _respond(h, 200, json.dumps({"reply": "الحاجة دي لصاحب النشاط بس."}, ensure_ascii=False),
+                     "application/json; charset=utf-8")
             return True
         lim = PLAN_LIMIT.get(u["plan"], PLAN_LIMIT["free"])["chat"]
         used = usage_today(u["id"])
