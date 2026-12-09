@@ -49,7 +49,7 @@ BLOCK_PATTERNS = (
 
 # الدوال اللي فيها قرار الصلاحيات: أي تغيير في جسمها بيترفض إلا بأمر صريح من المالك
 PROTECTED_FUNCS = {
-    "bot.py": ("is_owner_chat", "dev_guard", "handle_dev", "handle_deploy", "sec_run"),
+    "bot.py": ("handle", "is_owner_chat", "dev_guard", "handle_dev", "handle_deploy", "sec_run"),
     "webapp.py": ("is_admin", "owner_only", "audit_denied", "denied_page"),
 }
 
