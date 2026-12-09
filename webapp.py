@@ -20,7 +20,11 @@ import urllib.request
 CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
 SECRET = os.environ.get("SESSION_SECRET", "").strip()
 DBURL = (os.environ.get("DATABASE_URL") or os.environ.get("NEON_DATABASE_URL") or "").strip()
-OWNERS = {e.strip().lower() for e in os.environ.get("OWNER_EMAILS", "abdalhamedrida5@gmail.com").split(",") if e.strip()}
+OWNERS = {e.strip().lower() for e in os.environ.get("OWNER_EMAILS", "").split(",") if e.strip()}
+try:
+    import guard
+except Exception:
+    guard = None
 PUBLIC = (os.environ.get("PUBLIC_URL") or "https://rafeeq-bot.onrender.com").rstrip("/")
 COOKIE = "rfq_sess"
 CSRF = "rfq_csrf"
@@ -212,7 +216,12 @@ def current_user(h):
 
 
 def is_admin(u):
-    return bool(u) and (u["is_admin"] or (u["email"] or "").lower() in OWNERS)
+    """المالك من متغيرات البيئة (guard) أو علامة admin اللي في قاعدة البيانات — مش من أي كود قابل للتعديل."""
+    if not u:
+        return False
+    if guard is not None:
+        return guard.is_owner_user(u)
+    return bool(u["is_admin"] or (u["email"] or "").lower() in OWNERS)
 
 
 def usage_today(uid):
@@ -238,6 +247,11 @@ def owner_only(u):
 def audit_denied(actor, action, target="", why="not_owner"):
     """كل محاولة من حساب مش مالك بتتسجل — حتى لو اترفضت."""
     audit(actor or "anonymous", "denied:" + action, target, {"reason": why})
+
+
+if guard is not None:
+    guard.set_logger(lambda src, actor, text, why="not_owner": audit_denied(
+        actor, "sensitive:" + str(text)[:60], src, why))
 
 
 def denied_page(u, note=""):
