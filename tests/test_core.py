@@ -234,6 +234,10 @@ class Brains(unittest.TestCase):
         self.assertIn("#### TRANSCRIPT", tts)
         self.assertIn("DIRECTOR'S NOTES", tts)
         self.assertIn("if e.code == 429 and attempt == 0", tts)
+        bot_src = open("bot.py", encoding="utf-8").read()
+        self.assertIn("def stt(audio, mime=\"audio/ogg\", deadline=0):", bot_src)
+        self.assertIn("VOICE_STT_BUDGET = 20", src)
+        self.assertIn("{\"t\": \"state\", \"text\": \"بسمعك…\"}", src)
         seq = []
 
         def fake_gem(text, gender="male"):
