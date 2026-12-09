@@ -1,6 +1,11 @@
 import os, json, time, datetime, threading, urllib.request, urllib.error, urllib.parse, secrets, html, html.parser, re, base64, hashlib, shutil, subprocess, wave, io, csv, ast, ipaddress, socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+try:
+    import guard
+except Exception:
+    guard = None
+
 TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 GEMINI_KEY = os.environ["GEMINI_API_KEY"]
 MODELS = [m for m in [os.environ.get("GEMINI_MODEL"), "gemini-3.5-flash-lite", "gemini-3.8-flash",
@@ -2853,15 +2858,24 @@ def dev_read_files():
             files[name] = f.read()
     return files
 
-def dev_prepare(chat_id, request):
+def dev_prepare(chat_id, request, allow_protected=False):
     if not dev_guard(chat_id, "prepare"):
         return
     try:
         files = dev_read_files()
-        result = devmode.stage(request, files, BASE, dev_gen, dev_review, dev_gh(), dev_day())
+        result = devmode.stage(request, files, BASE, dev_gen, dev_review, dev_gh(), dev_day(),
+                               allow_protected=allow_protected)
     except devmode.DevError as e:
         msg = str(e)
-        if msg.startswith("needs-manual:"):
+        dev_audit("rejected", msg[:60], {"request": request[:200], "why": msg[:200],
+                                         "owner_allowed": bool(allow_protected)})
+        if msg.startswith(("protected-file:", "protected-rule:", "protected-call:")):
+            DEV_MEM["rule_pending"] = {"request": request, "why": msg}
+            send(chat_id, "التعديل ده بيلمس قواعد الحماية (" + msg.split(":", 1)[-1] + "). "
+                          "دي مش حاجة أنا بعديها لوحدي.\n"
+                          "لو أنت شخصياً عايز تغييرها، اكتب: rules yes — وأنا أعيد التجهيز "
+                          "وأسجّل التغيير باسمك في سجل التدقيق.")
+        elif msg.startswith("needs-manual:"):
             send(chat_id, "الطلب ده محتاج تنفيذ يدوي: " + msg.split(":", 1)[1][:300])
         elif msg == "no-spec":
             send(chat_id, "معلش، مقدرتش أفهم المطلوب كويس. اكتبه أوضح شوية.")
@@ -2874,12 +2888,58 @@ def dev_prepare(chat_id, request):
         send(chat_id, "معلش، حصلت مشكلة وأنا بجهز التعديل. جرب تاني.")
         return
     dev_set_pending(result)
+    dev_audit("stage", result["id"], {"request": request[:200], "ready": result.get("ready"),
+                                      "branch": result.get("branch"), "files": result.get("files"),
+                                      "tests": result.get("tests")})
     send(chat_id, devmode.describe(result))
     print("dev staged", result["id"], "ready", result["ready"], "onbranch", result["staged"], flush=True)
 
 def is_owner_chat(chat_id):
-    """المالك بس هو اللي يقدر يستخدم وضع التطوير أو ينشر."""
+    """المالك بس هو اللي بيقدر يستخدم وضع التطوير أو ينشر. التعريف من متغيرات البيئة (guard)."""
+    if guard is not None:
+        return guard.is_owner_id(chat_id)
     return str(chat_id) in OWNER_IDS
+
+
+def dev_audit(action, target, detail=None):
+    """كل حدث في وضع التطوير بيتسجل في سجل التدقيق المركزي."""
+    try:
+        import webapp as _w
+        _w.audit("owner:telegram", "dev_" + str(action)[:40], str(target)[:120], detail or {})
+    except Exception as e:
+        print("dev audit failed", type(e).__name__, flush=True)
+
+
+def dev_health(commit):
+    try:
+        with urllib.request.urlopen(PUBLIC_URL.rstrip("/") + "/health", timeout=12) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+        return bool(data.get("ok")) and str(data.get("commit") or "").startswith(commit), str(data.get("commit") or "")
+    except Exception:
+        return False, ""
+
+
+def dev_watchdog(gh, tag, sha, chat_id):
+    """بعد النشر: لو الموقع مارجعش سليم على نفس الكوميت، بيرجّع main للنسخة الاحتياطية لوحده."""
+    cur = ""
+    for i in range(8):
+        time.sleep(30)
+        ok, cur = dev_health(sha)
+        print("dev health", i + 1, ok, cur, flush=True)
+        if ok:
+            dev_audit("health_ok", sha, {"tag": tag, "commit": cur})
+            return
+    try:
+        rep = devmode.rollback(gh, tag)
+        hooked = deploy_hook()
+        dev_audit("auto_rollback", tag, {"bad_commit": cur, "back_to": rep["sha"], "deploy_hook": bool(hooked)})
+        print("dev auto rollback", tag, rep["sha"], flush=True)
+        send(chat_id, "النشر الجديد مارجعش سليم خلال ٤ دقايق، فرجعت لوحدي للنسخة " + tag
+                      + " (" + rep["sha"] + "). الموقع المفروض يرجع شغال خلال دقيقة.")
+    except Exception as e:
+        print("dev auto rollback failed", type(e).__name__, str(e)[:90], flush=True)
+        dev_audit("auto_rollback_failed", tag, {"error": type(e).__name__})
+        send(chat_id, "⚠️ النشر الجديد مارجعش سليم، ومحاولة الرجوع فشلت (" + type(e).__name__ + "). محتاج تدخل.")
 
 
 def dev_guard(chat_id, where):
@@ -2901,6 +2961,18 @@ def handle_dev(chat_id, text, ack=True):
             arg = arg[len(prefix):].strip(" :—-")
             break
     low = arg.lower()
+
+    if low in ("rules yes", "rule yes", "rules ok", "قواعد نعم"):
+        rp = DEV_MEM.get("rule_pending") or {}
+        if not rp.get("request"):
+            send(chat_id, "مفيش تعديل على قواعد الحماية مستني موافقتك.")
+            return
+        DEV_MEM["rule_pending"] = None
+        dev_audit("rule_change", str(rp.get("why") or "")[:60],
+                  {"request": rp["request"][:300], "owner_words": text[:200]})
+        send(chat_id, "تمام، مسجل إنك انت اللي طلبت تغيير قاعدة الحماية. بجهز التعديل تاني في نسخة منفصلة.")
+        threading.Thread(target=dev_prepare, args=(chat_id, rp["request"], True), daemon=True).start()
+        return
 
     if low in ("", "status", "حالة"):
         pending = dev_pending()
@@ -2967,6 +3039,7 @@ def handle_deploy(chat_id, text):
     if choice == "no":
         dev_clear_pending()
         print("dev canceled", pending.get("id"), flush=True)
+        dev_audit("cancel", pending.get("id"), {"request": pending.get("request")})
         send(chat_id, "تمام، اتلغى. مفيش أي حاجة اتنشرت، والبوت شغال زي ما هو.")
         return
     if not pending.get("ready"):
@@ -3001,7 +3074,16 @@ def handle_deploy(chat_id, text):
         except Exception:
             pass
     print("dev published", rep["tag"], rep["sha"], flush=True)
+    dev_audit("publish", pending.get("id"), {"tag": rep["tag"], "sha": rep["sha"],
+                                            "request": pending.get("request"),
+                                            "files": pending.get("files"),
+                                            "tests": pending.get("tests")})
     hooked = deploy_hook()
+    if hooked:
+        threading.Thread(target=dev_watchdog, args=(gh, rep["tag"], rep["sha"], chat_id), daemon=True).start()
+    else:
+        print("dev no deploy hook, watchdog skipped", flush=True)
+        dev_audit("publish_no_hook", pending.get("id"), {"tag": rep["tag"], "sha": rep["sha"]})
     send(chat_id, "اتنشر ✅ (" + rep["sha"] + ")\nنسخة احتياطية: " + rep["tag"]
                   + ("\nالسيرفر بيعيد التشغيل دلوقتي، استنى دقيقة وجرب." if hooked else
                      "\nالملفات اتحدثت على main، بس إعادة تشغيل السيرفر محتاجة مني — هعملها حالًا.")
@@ -3043,6 +3125,11 @@ def sec_log(kind, who, target, note=""):
                        ["LTRIM", SEC_LOG_KEY, "0", "199"]])
         except Exception:
             pass
+
+
+if guard is not None:
+    guard.set_logger(lambda src, actor, text, why="not_owner": sec_log(
+        "refused", str(src) + ":" + str(actor), str(text)[:100], why))
 
 
 def assets_all():
@@ -3662,8 +3749,13 @@ def handle(msg):
         return
     text = msg.get("text")
     print("in", uid, "owner" if owner else "guest", (text or "")[:90].replace("\n", " "), flush=True)
-    if not owner and text is not None and (sec_is_request(text) or re.match(r"^/(sec|asset|hardening|harden|seclog|probe|retest|report|device|model|plan|budget|be)\b", text.strip(), re.I)):
-        sec_log("refused", uid, text[:100], "طلب أدوات أمنية من غير المالك")
+    if not owner and text is not None and (
+            sec_is_request(text)
+            or re.match(r"^/(sec|asset|hardening|harden|seclog|probe|retest|report|device|model|plan|budget|be)\b", text.strip(), re.I)
+            or (guard is not None and guard.is_sensitive(text))):
+        sec_log("refused", uid, text[:100], "أمر حساس من غير المالك")
+        if guard is not None:
+            guard.note_denied("telegram", uid, text[:120])
         send(chat_id, "الأوامر والأدوات دي متاحة لصاحب النشاط بس. لو محتاج خدمة من خدماتنا، اسألني وأنا أساعدك.")
         return
     from_voice = False
