@@ -158,6 +158,21 @@ class Brains(unittest.TestCase):
         self.assertIn(str(_w.TRIAL_DAYS) + " أيام كاملة", page)
         self.assertIn("من غير كارت", page)
 
+    def test_landing_has_logo_and_robot_no_badge(self):
+        import webapp as _w
+        page = _w.landing()
+        self.assertIn('class="robot"', page)
+        self.assertIn('class="lockup"', page)
+        self.assertIn('class="mark"', page)
+        self.assertNotIn("بيشتغل من المتصفح", page)
+        self.assertNotIn("مش من تليجرام", page)
+        svg = _w.LOGO_MARK + _w.ROBOT_FIGURE
+        self.assertNotIn("#3fb950", svg)  # الهوية أبيض/أزرق/رمادي بس
+        self.assertIn("#58a6ff", svg)
+        self.assertIn("#1f6feb", svg)
+        self.assertIn("#e6edf3", svg)
+        self.assertIn('role="img"', _w.ROBOT_FIGURE)
+
     def test_trial_paid_and_owner_never_locked(self):
         import datetime as _dt
         import webapp as _w
