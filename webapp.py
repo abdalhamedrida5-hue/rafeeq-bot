@@ -862,7 +862,7 @@ body{background:#0b0f14;color:#e6edf3;font-family:system-ui,-apple-system,'Segoe
     <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M3 11.5 21 3l-8.5 18-2.2-7.3z" fill="currentColor"/></svg>
   </button>
 </div>
-<div class="vpick">صوت الرد: <select id="vg"><option value="female">سلمى</option><option value="male">شاكر</option></select><span id="vst"></span></div>
+<div class="vpick">الصوت الاحتياطي: <select id="vg"><option value="female">سلمى</option><option value="male">شاكر</option></select><span id="vst"></span></div>
 <script>
 const csrf = "__CSRF__";
 const chat = document.getElementById('chat');
@@ -1450,28 +1450,41 @@ def text_to_speech(text, gender="female"):
     return _edge_mp3(said, voice_name(gender))
 
 
-def tts_gemini(text, gender):
-    """صوت احتياطي من Gemini بنفس المفتاح الموجود: Achird للراجل وKore للست."""
+VOICE_PERFORMANCE = (
+    "Casual Egyptian Arabic voice note to a close friend: warm and playful with an audible smile, "
+    "relaxed conversational pace, natural Cairo dialect, a small genuine laugh in the middle."
+)
+
+
+def tts_gemini(text, gender="male"):
+    """الصوت الأساسي: Gemini TTS بصوت Achird (نفس الصوت اللي المستخدم سمعه) مع تعليمات الأداء."""
     import bot as _b
-    voice = "Achird" if (gender or "") == "male" else "Kore"
-    pcm, _model = _b.tts_pcm(text, voice)
+    pcm, _model = _b.tts_pcm(text, "Achird", VOICE_PERFORMANCE)
     ogg = _b.wav_to_ogg(_b.pcm_wav(pcm))
     if ogg:
-        return ogg, "audio/ogg", "gemini:" + voice
+        return ogg, "audio/ogg", "gemini:Achird"
     return b"", "", ""
 
 
 def speak_with_fallback(text, gender):
-    """صوت الرد: الصوت المطلوب (edge)، وبعده Gemini بنفس نوع الصوت، وبعده سلمى — ومش بيرجع نص غير لو كله فشل."""
+    """صوت الرد: Gemini/Achird الأول، وبعده Azure بالصوت المختار، وبعده سلمى — والنص آخر حل بس."""
     said = for_voice(text)
     if not said:
         return b"", "", "", gender, ["empty"]
+    tries = []
+    try:
+        data, mime, label = tts_gemini(said, gender)
+        if data:
+            return data, mime, label, gender, tries
+        tries.append("gemini:Achird:empty")
+    except Exception as e:
+        tries.append("gemini:Achird:" + type(e).__name__)
+        print("tts gemini fail", type(e).__name__, str(e)[:140], flush=True)
     order = [gender] if gender in ("male", "female") else ["female"]
     if "female" not in order:
         order.append("female")
-    tries = []
     for g in order:
-        attempts = 1 if g == "male" else 2      # شاكر بطيء عند الخدمة، محاولة واحدة بمهلة أطول
+        attempts = 1 if g == "male" else 2
         tmo = 20 if g == "male" else 12
         for i in range(attempts):
             try:
@@ -1482,14 +1495,6 @@ def speak_with_fallback(text, gender):
             except Exception as e:
                 tries.append("edge:" + g + "#" + str(i + 1) + ":" + type(e).__name__)
                 print("tts fail", g, i + 1, type(e).__name__, str(e)[:140], flush=True)
-        try:
-            data, mime, label = tts_gemini(said, g)
-            if data:
-                return data, mime, label, g, tries
-            tries.append("gemini:" + g + ":empty")
-        except Exception as e:
-            tries.append("gemini:" + g + ":" + type(e).__name__)
-            print("tts gemini fail", g, type(e).__name__, str(e)[:140], flush=True)
     return b"", "", "", gender, tries
 
 
