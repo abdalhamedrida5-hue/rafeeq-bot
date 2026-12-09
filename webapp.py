@@ -9,6 +9,7 @@ import sys
 import json
 import math
 import hmac
+import base64
 import binascii
 import time
 import html
@@ -801,8 +802,16 @@ def workarea_html(user):
   <form id="f" class="row" style="flex-wrap:nowrap">
     <input id="m" placeholder="اكتب سؤالك…" autocomplete="off">
     <button class="btn" id="send">إرسال</button>
+    <button class="btn alt" id="mic" type="button" title="سجل سؤالك بصوتك" aria-label="تسجيل صوتي">🎤</button>
   </form>
-  <p class="muted" id="st"></p>
+  <div class="row" style="margin-top:8px">
+    <label class="muted" for="vg">صوت الرد:</label>
+    <select id="vg" style="max-width:130px">
+      <option value="female">سلمى</option>
+      <option value="male">شاكر</option>
+    </select>
+    <span class="muted" id="vst">اضغط الميكروفون واسأل بصوتك، رفيق يرد عليك بالصوت.</span>
+  </div>
 </div>
 
 <div class="card">
@@ -827,6 +836,55 @@ document.getElementById('f').addEventListener('submit', async (e)=>{
   }catch(err){ wait.textContent='الشبكة وقعت. جرب تاني.'; }
   document.getElementById('send').disabled=false;
   chat.scrollTop=chat.scrollHeight;
+});
+
+// ===== الصوت: تسجيل من الميكروفون → فهم → رد صوتي =====
+const mic = document.getElementById('mic');
+const vst = document.getElementById('vst');
+document.getElementById('vg').value = "__VOICE__";
+let rec = null, chunks = [], recording = false;
+async function sendVoice(blob){
+  if(blob.size < 1200){ vst.textContent='التسجيل قصير أوي، جرب تاني.'; return; }
+  const mine = add('me','🎤 بسمعك…');
+  const wait = add('bot','…');
+  vst.textContent='بسمع الرسالة…';
+  try{
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let bin = '';
+    for(let i=0;i<bytes.length;i+=0x8000){ bin += String.fromCharCode.apply(null, bytes.subarray(i, i+0x8000)); }
+    const r = await fetch('/app/voice',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF':csrf},
+      body:JSON.stringify({audio:btoa(bin), mime:(blob.type||'audio/webm'), voice:document.getElementById('vg').value})});
+    const d = await r.json();
+    mine.textContent = '🎤 ' + (d.transcript || '(مش واضح)');
+    wait.textContent = d.reply || d.error || 'مش عارف أرد دلوقتي.';
+    if(d.audio){
+      const a = new Audio('data:' + (d.mime||'audio/mpeg') + ';base64,' + d.audio);
+      a.play().catch(()=>{ vst.textContent='دوس على الرسالة عشان تسمعها.'; });
+    }
+    vst.textContent = d.voice_error || ('صوت: ' + (d.voice || '—'));
+  }catch(err){ wait.textContent='الشبكة وقعت. جرب تاني.'; vst.textContent=''; }
+  chat.scrollTop = chat.scrollHeight;
+}
+mic.addEventListener('click', async ()=>{
+  if(!recording){
+    if(!navigator.mediaDevices || !window.MediaRecorder){ vst.textContent='المتصفح ده مش بيسجل صوت. جرب Chrome.'; return; }
+    try{
+      const stream = await navigator.mediaDevices.getUserMedia({audio:true});
+      const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus'
+                 : (MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : '');
+      rec = mime ? new MediaRecorder(stream,{mimeType:mime}) : new MediaRecorder(stream);
+      chunks = [];
+      rec.ondataavailable = e => { if(e.data && e.data.size) chunks.push(e.data); };
+      rec.onstop = async ()=>{
+        stream.getTracks().forEach(t=>t.stop());
+        await sendVoice(new Blob(chunks,{type: rec.mimeType || 'audio/webm'}));
+      };
+      rec.start(); recording = true; mic.textContent = '⏹'; vst.textContent = 'بسجل… دوس تاني عشان تبعت.';
+    }catch(err){ vst.textContent = 'المتصفح مش سامح بالميكروفون. اسمحله من إعدادات الموقع.'; }
+  } else {
+    recording = false; mic.textContent = '🎤';
+    try{ rec.stop(); }catch(err){}
+  }
 });
 </script>
 """
@@ -916,6 +974,7 @@ __WORKAREA__
     else:
         body = body.replace("__WORKAREA__", workarea_html(user))
         body = body.replace("__TOOLS__", tools_card(user, tok or csrf_token()))
+        body = body.replace("__VOICE__", voice_gender(user))
     return page("لوحتي", body, user).replace("__CSRF__", tok or csrf_token())
 
 
@@ -1243,8 +1302,69 @@ def chat_system(u):
     """سياق المحادثة حسب هوية المتحدث: المالك ليه سياق صريح، وأي حد تاني عميل عادي."""
     return OWNER_SYSTEM if owner_only(u) else CUSTOMER_SYSTEM
 
+# ===== الصوت: فهم الرسائل الصوتية + الرد بصوت مصري =====
+# نفس الأصوات المصرية المستخدمة في بوت تليجرام: سلمى (ست) وشاكر (راجل).
+VOICE_EDGE = {"female": "ar-EG-SalmaNeural", "male": "ar-EG-ShakirNeural"}
+VOICE_MAX_BYTES = 8 * 1024 * 1024
+VOICE_MIN_BYTES = 800
+
+
+def voice_gender(u):
+    """صوت المستخدم: إعداد البوت لو متاح، وإلا المالك شاكر والعميل سلمى."""
+    try:
+        import bot as _b
+        return _b.voice_setting_owner() if owner_only(u) else _b.voice_setting()
+    except Exception:
+        return "male" if owner_only(u) else "female"
+
+
+def voice_name(gender):
+    return VOICE_EDGE.get((gender or "").strip().lower(), VOICE_EDGE["female"])
+
+
+def speech_to_text(audio, mime="audio/webm"):
+    """تفريغ الرسالة الصوتية بمفتاح Gemini الموجود أصلاً (نفس مسار بوت تليجرام)."""
+    import bot as _b
+    return (_b.stt(audio, mime) or "").strip()
+
+
+def text_to_speech(text, gender="female"):
+    """تحويل الرد لصوت MP3 بصوت مصري (edge-tts — نفس اللي بيستخدمه البوت)."""
+    import bot as _b
+    return _b.edge_tts_mp3(text, voice_name(gender))
+
 
 # ---------------------------------------------------------------- routing
+def chat_answer(u, text):
+    """مسار الرد الموحّد للنص والصوت: نفس حد التجربة، نفس حارس الأوامر، نفس السياق."""
+    if trial_locked(u):
+        log_event(u["id"], "trial_locked", "chat")
+        return {"reply": trial_message(), "locked": True}
+    if not owner_only(u) and _code_request(text):
+        audit_denied(u["email"], "chat_code_request", text[:80])
+        return {"reply": "الحاجة دي لصاحب النشاط بس."}
+    lim = PLAN_LIMIT.get(u["plan"], PLAN_LIMIT["free"])["chat"]
+    used = usage_today(u["id"])
+    if used >= lim:
+        return {"reply": "وصلت حد الاستخدام النهارده (" + str(lim) + " رسالة). بكرة يرجع تاني، أو فعّل كود اشتراك."}
+    try:
+        if _ASK:
+            reply = _ASK(chat_system(u), text, 0.4, 700) or ""
+        else:
+            reply = "المحرك مش متاح دلوقتي. جرب بعد شوية."
+    except Exception as e:
+        print("chat error", type(e).__name__, str(e)[:160], flush=True)
+        reply = "مش عارف أرد دلوقتي. جرب تاني بعد لحظة."
+    reply = (reply or "").strip()[:4000]
+    try:
+        q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'user',%s)", (u["id"], text))
+        q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'assistant',%s)", (u["id"], reply))
+    except Exception:
+        pass
+    log_event(u["id"], "chat", text[:120])
+    return {"reply": reply}
+
+
 def handle(h, method, path, raw):
     try:
         return _handle(h, method, path, raw)
@@ -1610,39 +1730,63 @@ def _handle(h, method, path, raw):
         if not text:
             _respond(h, 400, json.dumps({"error": "مفيش رسالة"}, ensure_ascii=False), "application/json; charset=utf-8")
             return True
+        out = chat_answer(u, text)
+        _respond(h, 200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
+        return True
+
+    if method == "POST" and path == "/app/voice":
+        if not u:
+            _respond(h, 401, json.dumps({"error": "مش مسجل دخول"}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        if not _csrf_ok(h, form, js):
+            _respond(h, 403, json.dumps({"error": "الجلسة قديمة، اعمل تحديث"}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        mime = (js.get("mime") or "audio/webm").split(";")[0].strip()[:40] or "audio/webm"
+        gender = (js.get("voice") or "").strip().lower()
+        if gender not in ("male", "female"):
+            gender = voice_gender(u)
+        try:
+            audio = base64.b64decode(js.get("audio") or "", validate=False)
+        except Exception:
+            audio = b""
+        if len(audio) < VOICE_MIN_BYTES:
+            _respond(h, 400, json.dumps({"error": "التسجيل قصير أوي، جرب تاني."}, ensure_ascii=False),
+                     "application/json; charset=utf-8")
+            return True
+        if len(audio) > VOICE_MAX_BYTES:
+            _respond(h, 413, json.dumps({"error": "التسجيل طويل أوي."}, ensure_ascii=False),
+                     "application/json; charset=utf-8")
+            return True
         if trial_locked(u):
-            log_event(u["id"], "trial_locked", "chat")
+            log_event(u["id"], "trial_locked", "voice")
             _respond(h, 200, json.dumps({"reply": trial_message(), "locked": True}, ensure_ascii=False),
                      "application/json; charset=utf-8")
             return True
-        if not owner_only(u) and _code_request(text):
-            audit_denied(u["email"], "chat_code_request", text[:80])
-            _respond(h, 200, json.dumps({"reply": "الحاجة دي لصاحب النشاط بس."}, ensure_ascii=False),
-                     "application/json; charset=utf-8")
-            return True
-        lim = PLAN_LIMIT.get(u["plan"], PLAN_LIMIT["free"])["chat"]
-        used = usage_today(u["id"])
-        if used >= lim:
-            _respond(h, 200, json.dumps({"reply": "وصلت حد الاستخدام النهارده (" + str(lim) + " رسالة). بكرة يرجع تاني، أو فعّل كود اشتراك."}, ensure_ascii=False),
-                     "application/json; charset=utf-8")
-            return True
-        reply = ""
         try:
-            if _ASK:
-                reply = _ASK(chat_system(u), text, 0.4, 700) or ""
-            else:
-                reply = "المحرك مش متاح دلوقتي. جرب بعد شوية."
+            text = speech_to_text(audio, mime)
         except Exception as e:
-            print("chat error", type(e).__name__, str(e)[:160], flush=True)
-            reply = "مش عارف أرد دلوقتي. جرب تاني بعد لحظة."
-        reply = (reply or "").strip()[:4000]
-        try:
-            q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'user',%s)", (u["id"], text))
-            q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'assistant',%s)", (u["id"], reply))
-        except Exception:
-            pass
-        log_event(u["id"], "chat", text[:120])
-        _respond(h, 200, json.dumps({"reply": reply}, ensure_ascii=False), "application/json; charset=utf-8")
+            print("voice stt error", type(e).__name__, str(e)[:160], flush=True)
+            _respond(h, 200, json.dumps({"reply": "مش سامع التسجيل. جرب تاني أو اكتب سؤالك."},
+                                        ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        if not text or "غير واضح" in text:
+            _respond(h, 200, json.dumps({"reply": "الكلام مش واضح. جرب تسجل تاني."},
+                                        ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        text = text[:2000]
+        out = chat_answer(u, text)
+        out["transcript"] = text
+        if not out.get("locked"):
+            try:
+                mp3 = text_to_speech(out.get("reply", ""), gender)
+                if mp3:
+                    out["audio"] = base64.b64encode(mp3).decode()
+                    out["mime"] = "audio/mpeg"
+                    out["voice"] = voice_name(gender)
+            except Exception as e:
+                print("voice tts error", type(e).__name__, str(e)[:160], flush=True)
+                out["voice_error"] = "الصوت مش متاح دلوقتي، الرد مكتوب."
+        _respond(h, 200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
         return True
 
     if method == "GET" and path == "/admin":
