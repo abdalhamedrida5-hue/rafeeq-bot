@@ -179,43 +179,77 @@ class Brains(unittest.TestCase):
             self.assertIn("هيتحول لصوت", _w.chat_system(u, "voice"))
         self.assertNotIn("هيتحول لصوت", _w.chat_system(owner))
 
-    def test_voice_falls_back_to_salma(self):
+    def test_male_voice_uses_gemini_when_edge_fails(self):
         import webapp as _w
-        calls = []
+        seq = []
 
-        def fake(text, gender="female"):
-            calls.append(gender)
-            if gender == "male":
+        def fake_edge(text, voice, timeout=10):
+            seq.append(("edge", voice))
+            if voice.endswith("ShakirNeural"):
                 raise RuntimeError("edge down")
             return b"MP3"
 
-        old = _w.text_to_speech
-        _w.text_to_speech = fake
+        def fake_gem(text, gender):
+            seq.append(("gemini", gender))
+            return b"OGG", "audio/ogg", "gemini:Achird"
+
+        oe, og = _w._edge_mp3, _w.tts_gemini
+        _w._edge_mp3, _w.tts_gemini = fake_edge, fake_gem
         try:
-            mp3, voice, gender, tries = _w.speak_with_fallback("أهلاً", "male")
+            data, mime, label, gender, tries = _w.speak_with_fallback("أهلاً", "male")
         finally:
-            _w.text_to_speech = old
-        self.assertEqual(mp3, b"MP3")
-        self.assertEqual(voice, "ar-EG-SalmaNeural")
-        self.assertEqual(gender, "female")
-        self.assertEqual(calls, ["male", "male", "female"])
+            _w._edge_mp3, _w.tts_gemini = oe, og
+        self.assertEqual(data, b"OGG")
+        self.assertEqual(mime, "audio/ogg")
+        self.assertEqual(label, "gemini:Achird")
+        self.assertEqual(gender, "male")
+        self.assertEqual(seq, [("edge", "ar-EG-ShakirNeural"), ("gemini", "male")])
         self.assertTrue(tries)
+
+    def test_voice_falls_back_to_salma(self):
+        import webapp as _w
+        seq = []
+
+        def fake_edge(text, voice, timeout=10):
+            seq.append(("edge", voice))
+            if voice.endswith("ShakirNeural"):
+                raise RuntimeError("down")
+            return b"MP3"
+
+        def fake_gem(text, gender):
+            seq.append(("gemini", gender))
+            raise RuntimeError("down")
+
+        oe, og = _w._edge_mp3, _w.tts_gemini
+        _w._edge_mp3, _w.tts_gemini = fake_edge, fake_gem
+        try:
+            data, mime, label, gender, tries = _w.speak_with_fallback("أهلاً", "male")
+        finally:
+            _w._edge_mp3, _w.tts_gemini = oe, og
+        self.assertEqual(data, b"MP3")
+        self.assertEqual(label, "ar-EG-SalmaNeural")
+        self.assertEqual(gender, "female")
+        self.assertEqual(seq, [("edge", "ar-EG-ShakirNeural"), ("gemini", "male"),
+                               ("edge", "ar-EG-SalmaNeural")])
 
     def test_voice_all_fail_returns_no_audio(self):
         import webapp as _w
 
-        def boom(text, gender="female"):
+        def boom(text, voice, timeout=10):
             raise RuntimeError("down")
 
-        old = _w.text_to_speech
-        _w.text_to_speech = boom
+        def boomg(text, gender):
+            raise RuntimeError("down")
+
+        oe, og = _w._edge_mp3, _w.tts_gemini
+        _w._edge_mp3, _w.tts_gemini = boom, boomg
         try:
-            mp3, voice, gender, tries = _w.speak_with_fallback("أهلاً", "female")
+            data, mime, label, gender, tries = _w.speak_with_fallback("أهلاً", "female")
         finally:
-            _w.text_to_speech = old
-        self.assertEqual(mp3, b"")
-        self.assertEqual(voice, "")
-        self.assertEqual(len(tries), 2)
+            _w._edge_mp3, _w.tts_gemini = oe, og
+        self.assertEqual(data, b"")
+        self.assertEqual(label, "")
+        self.assertGreaterEqual(len(tries), 3)
 
     def test_chat_ui_hold_to_send_and_purple_bubble(self):
         import webapp as _w
