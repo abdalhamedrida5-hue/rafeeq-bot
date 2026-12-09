@@ -44,6 +44,38 @@ PLAN_LIMIT = {"free": {"chat": 10, "tools": 1}, "monthly": {"chat": 200, "tools"
 TRIAL_DAYS = max(1, int((os.environ.get("TRIAL_DAYS") or "7").strip() or "7"))
 STORE_URL = "https://tolba-store.onrender.com"
 
+# ===== الهوية: علامة رفيق + شخصية الروبوت (SVG مضمّن، بدون صور خارجية) =====
+LOGO_MARK = (
+    '<svg class="mark" viewBox="0 0 48 48" width="30" height="30" aria-hidden="true" focusable="false">'
+    '<defs><linearGradient id="rgMark" x1="0" y1="0" x2="1" y2="1">'
+    '<stop offset="0" stop-color="#58a6ff"/><stop offset="1" stop-color="#1f6feb"/></linearGradient></defs>'
+    '<rect x="2" y="2" width="44" height="44" rx="14" fill="url(#rgMark)"/>'
+    '<rect x="13" y="17" width="22" height="17" rx="6" fill="#0b0f14"/>'
+    '<circle cx="20" cy="25.5" r="2.8" fill="#58a6ff"/>'
+    '<circle cx="28" cy="25.5" r="2.8" fill="#58a6ff"/>'
+    '<path d="M24 8.5v6" stroke="#e6edf3" stroke-width="2.8" stroke-linecap="round"/>'
+    '<circle cx="24" cy="7" r="2.6" fill="#e6edf3"/>'
+    '</svg>'
+)
+
+ROBOT_FIGURE = (
+    '<svg class="robot" viewBox="0 0 120 120" width="104" height="104" role="img" aria-label="شخصية رفيق">'
+    '<defs><linearGradient id="rgRobot" x1="0" y1="0" x2="1" y2="1">'
+    '<stop offset="0" stop-color="#58a6ff"/><stop offset="1" stop-color="#1f6feb"/></linearGradient></defs>'
+    '<path d="M60 20v10" stroke="#e6edf3" stroke-width="3.5" stroke-linecap="round"/>'
+    '<circle cx="60" cy="15" r="5.5" fill="#e6edf3"/>'
+    '<rect x="17" y="30" width="86" height="70" rx="24" fill="url(#rgRobot)"/>'
+    '<rect x="33" y="45" width="54" height="34" rx="13" fill="#0b0f14"/>'
+    '<circle cx="48" cy="62" r="5.6" fill="#58a6ff"/>'
+    '<circle cx="72" cy="62" r="5.6" fill="#58a6ff"/>'
+    '<circle cx="50" cy="60" r="1.7" fill="#e6edf3"/>'
+    '<circle cx="74" cy="60" r="1.7" fill="#e6edf3"/>'
+    '<rect x="53" y="70" width="14" height="3.6" rx="1.8" fill="#8b949e"/>'
+    '<path d="M60 82l9 3.6v7.4c0 5.6-5.4 8.4-9 10.4-3.6-2-9-4.8-9-10.4v-7.4z" fill="#e6edf3" opacity="0.96"/>'
+    '<path d="M56.5 91.5l2.6 2.6 5-5.4" stroke="#1f6feb" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+    '</svg>'
+)
+
 # الأصول المسموح بفحصها أمنياً (أصول صاحب البوت فقط)
 OWNER_ASSETS = {"rafeeq-bot.onrender.com", "black-wall.onrender.com", "abdalhamedrida5-hue.github.io"}
 
@@ -377,7 +409,7 @@ a{color:#58a6ff;text-decoration:none}a:hover{text-decoration:underline}
 .wrap{max-width:920px;margin:0 auto;padding:14px}
 @media(max-width:560px){.wrap{padding:10px}header.top{padding:8px 10px;gap:6px}.who{display:none!important}.btn{padding:9px 13px;font-size:14px}.chat{height:240px}.price{font-size:26px}h1{font-size:22px}th,td{padding:6px 4px;font-size:13px}table{display:block;overflow-x:auto;white-space:nowrap}}
 header.top{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 14px;border-bottom:1px solid #1f2937;position:sticky;top:0;background:#0b0f14ee;backdrop-filter:blur(6px);z-index:9}
-.logo{font-weight:700;font-size:20px}.logo span{color:#58a6ff}
+.logo{font-weight:700;font-size:20px;display:inline-flex;align-items:center;gap:8px;line-height:1}.logo span{color:#58a6ff}.logo .mark{flex:none;display:block}.hero{display:flex;flex-direction:column;align-items:center;gap:10px;margin:0 0 6px}.hero .robot{display:block;filter:drop-shadow(0 6px 18px rgba(31,111,235,.35))}.lockup{display:inline-flex;align-items:center;gap:10px}.lockup .word{font-weight:800;font-size:30px}.lockup .word i{color:#58a6ff;font-style:normal}@media(max-width:560px){.lockup .word{font-size:26px}.hero .robot{width:88px;height:88px}}
 .spacer{flex:1}
 .btn{display:inline-block;background:#238636;color:#fff;border:0;border-radius:10px;padding:11px 18px;font-size:15px;cursor:pointer;font-family:inherit}
 .btn.alt{background:#21262d;border:1px solid #30363d;color:#e6edf3}
@@ -419,7 +451,7 @@ def page(title, body, user=None, extra_head=""):
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
         "<title>" + html.escape(title) + " · " + APP_NAME + "</title>"
         "<style>" + CSS + "</style>" + extra_head + "</head><body>"
-        "<header class=\"top\"><a class=\"logo\" href=\"/\">رفيق<span>.</span></a><span class=\"spacer\"></span>"
+        "<header class=\"top\"><a class=\"logo\" href=\"/\">" + LOGO_MARK + "رفيق<span>.</span></a><span class=\"spacer\"></span>"
         + who +
         ('<a class="btn alt" href="/app">لوحتي</a>' if user else "") +
         ('<a class="btn alt" href="/admin">الإدارة</a>' if (user and is_admin(user)) else "") +
@@ -433,7 +465,7 @@ def page(title, body, user=None, extra_head=""):
 def landing(user=None, tok=None):
     body = """
 <div class="card" style="text-align:center;padding:26px 16px">
-  <span class="badge">بيشتغل من المتصفح · من غير تليجرام</span>
+  <div class="hero">__HERO__</div>
   <h1>رفيق: مساعدك في حماية موقعك وشغلك التقني</h1>
   <p class="muted">اسأل بالعربي، خد إجابة عملية قصيرة، وملفات جاهزة. دخول بحساب Google أو بالإيميل والباسورد.</p>
   <p class="muted" style="margin-top:6px">التجربة المجانية: <b>""" + str(TRIAL_DAYS) + """ أيام كاملة</b> من يوم التسجيل + 10 رسائل وملف واحد في اليوم — من غير كارت ومن غير أي دفع.</p>
@@ -481,6 +513,8 @@ window.addEventListener('load',function(){
         signin = ('<div id="g_id" style="display:flex;justify-content:center;margin:14px 0"></div>'
                   '<p class="muted" id="hint">اختار حساب Google بتاعك وهتدخل على طول.</p>')
     body = body.replace("__SIGNIN__", signin)
+    body = body.replace("__HERO__", ROBOT_FIGURE + '<div class="lockup">' + LOGO_MARK
+                                  + '<span class="word">رفيق<i>.</i></span></div>')
     if PW_AUTH and not user:
         body = body.replace("</div>\n\n<div class=\"grid three\">", "</div>\n" + pw_auth_card(tok=tok) + "\n<div class=\"grid three\">", 1)
     return page("دخول", body.replace("__LOGIN_URI__", PUBLIC + "/auth/google/callback"), user, extra_head=GIS)
