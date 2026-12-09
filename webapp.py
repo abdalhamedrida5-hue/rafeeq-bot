@@ -798,96 +798,122 @@ def workarea_html(user):
     return """
 <div class="card">
   <h2>كلّم رفيق</h2>
-  <div class="chat" id="chat"><div class="msg bot">أهلاً """ + html.escape((user["name"] or "").split(" ")[0]) + """. اسألني في أمان موقعك، الموبايل، التصميم ثلاثي الأبعاد، الأوتوكاد، أو المحاسبة.</div></div>
-  <form id="f" class="row" style="flex-wrap:nowrap">
-    <input id="m" placeholder="اكتب سؤالك…" autocomplete="off">
-    <button class="btn" id="send">إرسال</button>
-    <button class="btn alt" id="mic" type="button" title="سجل سؤالك بصوتك" aria-label="تسجيل صوتي">🎤</button>
-  </form>
-  <div class="row" style="margin-top:8px">
-    <label class="muted" for="vg">صوت الرد:</label>
-    <select id="vg" style="max-width:130px">
-      <option value="female">سلمى</option>
-      <option value="male">شاكر</option>
-    </select>
-    <span class="muted" id="vst">اضغط الميكروفون واسأل بصوتك، رفيق يرد عليك بالصوت.</span>
-  </div>
+  <p class="muted">المحادثة بقت شاشة كاملة زي واتساب: اكتب أو سجل بصوتك، ورد رفيق بيطلع بنفس نوع رسالتك.</p>
+  <p style="margin:12px 0"><a class="btn blue" href="/app/chat" style="display:block;text-align:center">افتح المحادثة</a></p>
 </div>
 
 <div class="card">
   <h2>أدوات بملفات</h2>
   __TOOLS__
 </div>
+"""
 
+
+def chat_page(user):
+    """شات شاشة كاملة زي واتساب: هيدر بحالة الاتصال، رسايل، ومربع كتابة ملزوق تحت."""
+    name = html.escape((user["name"] or "").split(" ")[0])
+    return """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>رفيق</title><style>
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:#0b0f14;color:#e6edf3;font-family:system-ui,-apple-system,'Segoe UI',Tahoma,sans-serif;display:flex;flex-direction:column;height:100dvh;overflow:hidden}
+.hd{flex:none;display:flex;align-items:center;gap:10px;padding:10px 12px;background:#0f151d;border-bottom:1px solid #1f2937}
+.hd .av{width:38px;height:38px;border-radius:50%;background:#1f6feb;display:flex;align-items:center;justify-content:center;font-weight:700}
+.hd .nm{font-weight:700;font-size:17px;line-height:1.2}
+.hd .st{font-size:12px;color:#3fb950}
+.hd .back{margin-inline-start:auto;color:#8b949e;font-size:13px;text-decoration:none}
+#chat{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px}
+.msg{max-width:82%;padding:8px 12px;border-radius:14px;white-space:pre-wrap;word-wrap:break-word;font-size:15px;line-height:1.6}
+.msg.me{background:#1f6feb;color:#fff;align-self:flex-start}
+.msg.bot{background:#161b22;border:1px solid #21262d;align-self:flex-end}
+.msg audio{display:block;max-width:230px;margin:2px 0}
+.cmp{flex:none;display:flex;align-items:center;gap:8px;padding:8px 10px;background:#0f151d;border-top:1px solid #1f2937}
+.cmp input{flex:1;background:#0d1117;border:1px solid #30363d;color:#e6edf3;border-radius:22px;padding:11px 14px;font-family:inherit;font-size:15px}
+.ic{width:44px;height:44px;border-radius:50%;border:0;display:flex;align-items:center;justify-content:center;font-size:18px;cursor:pointer;flex:none}
+.ic.send{background:#1f6feb;color:#fff}
+.ic.mic{background:#21262d;color:#e6edf3;border:1px solid #30363d}
+.ic.mic.rec{background:#da3633;color:#fff;border-color:#da3633}
+.recbar{flex:none;display:none;align-items:center;gap:10px;padding:8px 12px;background:#0f151d;border-top:1px solid #1f2937}
+.recbar.on{display:flex}
+.dot{width:10px;height:10px;border-radius:50%;background:#da3633;animation:p 1s infinite}
+@keyframes p{50%{opacity:.2}}
+.tm{font-variant-numeric:tabular-nums;font-size:15px}
+.recbar .hint{color:#8b949e;font-size:13px;margin-inline-start:auto}
+.vpick{flex:none;display:flex;align-items:center;gap:8px;padding:6px 12px 10px;color:#8b949e;font-size:12px;background:#0f151d}
+.vpick select{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:8px;padding:4px 8px;font-family:inherit}
+</style></head><body>
+<div class="hd"><div class="av">ر</div><div><div class="nm">رفيق</div><div class="st" id="stt">متصل</div></div>
+<a class="back" href="/app">رجوع للوحة</a></div>
+<div id="chat"><div class="msg bot">أهلاً """ + name + """، أنا رفيق. اكتب رسالة أو سجل بصوتك وأنا أرد عليك.</div></div>
+<div class="recbar" id="recbar"><span class="dot"></span><span class="tm" id="tm">00:00</span><span class="hint">بسجل… دوس ⏹ عشان تبعته</span></div>
+<div class="cmp">
+  <button class="ic mic" id="mic" type="button" aria-label="تسجيل صوتي">🎤</button>
+  <input id="m" placeholder="اكتب رسالة…" autocomplete="off">
+  <button class="ic send" id="send" type="button" aria-label="إرسال">➤</button>
+</div>
+<div class="vpick">صوت الرد: <select id="vg"><option value="female">سلمى</option><option value="male">شاكر</option></select><span id="vst"></span></div>
 <script>
 const csrf = "__CSRF__";
 const chat = document.getElementById('chat');
-function add(cls, text){const d=document.createElement('div');d.className='msg '+cls;d.textContent=text;chat.appendChild(d);chat.scrollTop=chat.scrollHeight;return d;}
-document.getElementById('f').addEventListener('submit', async (e)=>{
-  e.preventDefault();
+const vst = document.getElementById('vst');
+const mic = document.getElementById('mic');
+const recbar = document.getElementById('recbar');
+const tm = document.getElementById('tm');
+document.getElementById('vg').value = "__VOICE__";
+function add(cls){const d=document.createElement('div');d.className='msg '+cls;chat.appendChild(d);chat.scrollTop=chat.scrollHeight;return d;}
+function say(el,text){el.textContent=text;chat.scrollTop=chat.scrollHeight;}
+function bubbleAudio(parent, src){const a=document.createElement('audio');a.controls=true;a.preload='auto';a.src=src;parent.appendChild(a);return a;}
+async function sendText(){
   const inp=document.getElementById('m'); const t=inp.value.trim(); if(!t) return;
-  inp.value=''; add('me',t);
-  const wait=add('bot','…');
+  inp.value=''; say(add('me'),t);
+  const wait=add('bot'); say(wait,'…');
   document.getElementById('send').disabled=true;
   try{
     const r=await fetch('/app/chat',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF':csrf},body:JSON.stringify({message:t})});
-    const d=await r.json();
-    wait.textContent=d.reply||d.error||'مش عارف أرد دلوقتي.';
-  }catch(err){ wait.textContent='الشبكة وقعت. جرب تاني.'; }
+    const d=await r.json(); say(wait, d.reply||d.error||'مش عارف أرد دلوقتي.');
+  }catch(err){ say(wait,'الشبكة وقعت. جرب تاني.'); }
   document.getElementById('send').disabled=false;
-  chat.scrollTop=chat.scrollHeight;
-});
+}
+document.getElementById('send').addEventListener('click', sendText);
+document.getElementById('m').addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); sendText(); }});
 
-// ===== الصوت: تسجيل من الميكروفون → فهم → رد صوتي =====
-const mic = document.getElementById('mic');
-const vst = document.getElementById('vst');
-document.getElementById('vg').value = "__VOICE__";
-let rec = null, chunks = [], recording = false;
+let rec=null, chunks=[], recording=false, tick=null, secs=0;
+function showRec(on){ recbar.classList.toggle('on', on); mic.classList.toggle('rec', on); mic.textContent = on ? '⏹' : '🎤'; }
+function startTimer(){ secs=0; tm.textContent='00:00'; clearInterval(tick); tick=setInterval(()=>{ secs++; tm.textContent=String(Math.floor(secs/60)).padStart(2,'0')+':'+String(secs%60).padStart(2,'0'); if(secs>=60){ stopRec(); } },1000); }
+function stopRec(){ if(!recording) return; recording=false; clearInterval(tick); showRec(false); try{ rec.stop(); }catch(e){} }
+mic.addEventListener('click', async ()=>{
+  if(recording){ stopRec(); return; }
+  if(!navigator.mediaDevices || !window.MediaRecorder){ vst.textContent='المتصفح ده مش بيسجل صوت، جرب Chrome.'; return; }
+  try{
+    const stream = await navigator.mediaDevices.getUserMedia({audio:true});
+    const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus'
+               : (MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : '');
+    rec = mime ? new MediaRecorder(stream,{mimeType:mime}) : new MediaRecorder(stream);
+    chunks = [];
+    rec.ondataavailable = e => { if(e.data && e.data.size) chunks.push(e.data); };
+    rec.onstop = async ()=>{ stream.getTracks().forEach(t=>t.stop()); await sendVoice(new Blob(chunks,{type: rec.mimeType||'audio/webm'})); };
+    rec.start(); recording=true; showRec(true); startTimer(); vst.textContent='';
+  }catch(err){ vst.textContent='المتصفح مش سامح بالميكروفون. اسمحله من إعدادات الموقع.'; }
+});
 async function sendVoice(blob){
   if(blob.size < 1200){ vst.textContent='التسجيل قصير أوي، جرب تاني.'; return; }
-  const mine = add('me','🎤 بسمعك…');
-  const wait = add('bot','…');
+  const mine = add('me'); bubbleAudio(mine, URL.createObjectURL(blob));
+  const wait = add('bot'); say(wait,'بسمعك…');
   vst.textContent='بسمع الرسالة…';
   try{
     const bytes = new Uint8Array(await blob.arrayBuffer());
-    let bin = '';
-    for(let i=0;i<bytes.length;i+=0x8000){ bin += String.fromCharCode.apply(null, bytes.subarray(i, i+0x8000)); }
+    let bin=''; for(let i=0;i<bytes.length;i+=0x8000){ bin += String.fromCharCode.apply(null, bytes.subarray(i,i+0x8000)); }
     const r = await fetch('/app/voice',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF':csrf},
       body:JSON.stringify({audio:btoa(bin), mime:(blob.type||'audio/webm'), voice:document.getElementById('vg').value})});
     const d = await r.json();
-    mine.textContent = '🎤 ' + (d.transcript || '(مش واضح)');
-    wait.textContent = d.reply || d.error || 'مش عارف أرد دلوقتي.';
-    if(d.audio){
-      const a = new Audio('data:' + (d.mime||'audio/mpeg') + ';base64,' + d.audio);
-      a.play().catch(()=>{ vst.textContent='دوس على الرسالة عشان تسمعها.'; });
-    }
-    vst.textContent = d.voice_error || ('صوت: ' + (d.voice || '—'));
-  }catch(err){ wait.textContent='الشبكة وقعت. جرب تاني.'; vst.textContent=''; }
+    if(d.audio){ wait.textContent=''; bubbleAudio(wait, 'data:'+(d.mime||'audio/mpeg')+';base64,'+d.audio);
+      const pl=wait.querySelector('audio'); if(pl){ pl.play().catch(()=>{}); } }
+    else { say(wait, d.error||d.reply||'مش عارف أرد دلوقتي.'); }
+    vst.textContent = d.voice_error || '';
+  }catch(err){ say(wait,'الشبكة وقعت. جرب تاني.'); vst.textContent=''; }
   chat.scrollTop = chat.scrollHeight;
 }
-mic.addEventListener('click', async ()=>{
-  if(!recording){
-    if(!navigator.mediaDevices || !window.MediaRecorder){ vst.textContent='المتصفح ده مش بيسجل صوت. جرب Chrome.'; return; }
-    try{
-      const stream = await navigator.mediaDevices.getUserMedia({audio:true});
-      const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus'
-                 : (MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : '');
-      rec = mime ? new MediaRecorder(stream,{mimeType:mime}) : new MediaRecorder(stream);
-      chunks = [];
-      rec.ondataavailable = e => { if(e.data && e.data.size) chunks.push(e.data); };
-      rec.onstop = async ()=>{
-        stream.getTracks().forEach(t=>t.stop());
-        await sendVoice(new Blob(chunks,{type: rec.mimeType || 'audio/webm'}));
-      };
-      rec.start(); recording = true; mic.textContent = '⏹'; vst.textContent = 'بسجل… دوس تاني عشان تبعت.';
-    }catch(err){ vst.textContent = 'المتصفح مش سامح بالميكروفون. اسمحله من إعدادات الموقع.'; }
-  } else {
-    recording = false; mic.textContent = '🎤';
-    try{ rec.stop(); }catch(err){}
-  }
-});
-</script>
-"""
+</script></body></html>"""
 
 
 def dash(user, msg="", err="", tok=None):
@@ -1298,9 +1324,22 @@ OWNER_SYSTEM = (
 )
 
 
-def chat_system(u):
-    """سياق المحادثة حسب هوية المتحدث: المالك ليه سياق صريح، وأي حد تاني عميل عادي."""
-    return OWNER_SYSTEM if owner_only(u) else CUSTOMER_SYSTEM
+EGYPTIAN_STYLE = (
+    "اتكلم بالعامية المصرية دايمًا زي ما المصريين بيتكلموا في الشارع، وممنوع الفصحى أو الأسلوب الرسمي الجاف. "
+    "جمل قصيرة طبيعية، من غير مقدمات."
+)
+
+VOICE_STYLE = (
+    "الرد ده هيتحول لصوت مصري بالعامية، فاكتبه كلام بيتقال مش بيتقري: جملة أو جملتين بس، من غير ماركداون ولا رموز ولا إيموجي ولا نقاط ولا أرقام مرقّمة. "
+    "خليك دافي وودود وبطريقة حلوة؛ لو الموقف فيه هزار خفيف اضحك معاه (هههه) في آخر الجملة، ولو الموضوع جد خليك هادي ومطمن. "
+    "اكتب بالحروف العربي بس عشان النطق يطلع صح."
+)
+
+
+def chat_system(u, mode="text"):
+    """سياق المحادثة حسب هوية المتحدث ونوع الرسالة (نص/صوت)."""
+    base = OWNER_SYSTEM if owner_only(u) else CUSTOMER_SYSTEM
+    return base + "\n" + EGYPTIAN_STYLE + (("\n" + VOICE_STYLE) if mode == "voice" else "")
 
 # ===== الصوت: فهم الرسائل الصوتية + الرد بصوت مصري =====
 # نفس الأصوات المصرية المستخدمة في بوت تليجرام: سلمى (ست) وشاكر (راجل).
@@ -1328,14 +1367,33 @@ def speech_to_text(audio, mime="audio/webm"):
     return (_b.stt(audio, mime) or "").strip()
 
 
+_EMOJI_RE = re.compile("[" "\U0001F300-\U0001FAFF\U00002600-\U000027BF\U0001F1E6-\U0001F1FF" "]+")
+_MD_RE = re.compile(r"[*_`#>\[\]]")
+
+
+def for_voice(text):
+    """تنضيف النص قبل النطق: شيل الماركداون والإيموجي واللينكات، وخلي الوقفات طبيعية."""
+    t = (text or "").replace("\r", " ")
+    t = re.sub(r"https?://\S+", " ", t)
+    t = _EMOJI_RE.sub(" ", t)
+    t = _MD_RE.sub(" ", t)
+    t = re.sub(r"^\s*[-•]\s*", "", t, flags=re.M)
+    t = re.sub(r"\s*\n+\s*", "، ", t)
+    t = re.sub(r"\s{2,}", " ", t)
+    return t.strip(" ،.,")
+
+
 def text_to_speech(text, gender="female"):
-    """تحويل الرد لصوت MP3 بصوت مصري (edge-tts — نفس اللي بيستخدمه البوت)."""
+    """تحويل الرد لصوت MP3 مصري دافي (edge-tts — نفس اللي بيستخدمه البوت)."""
     import bot as _b
-    return _b.edge_tts_mp3(text, voice_name(gender))
+    said = for_voice(text)
+    if not said:
+        return b""
+    return _b.edge_tts_mp3(said, voice_name(gender), rate="-5%", pitch="+2Hz")
 
 
 # ---------------------------------------------------------------- routing
-def chat_answer(u, text):
+def chat_answer(u, text, mode="text"):
     """مسار الرد الموحّد للنص والصوت: نفس حد التجربة، نفس حارس الأوامر، نفس السياق."""
     if trial_locked(u):
         log_event(u["id"], "trial_locked", "chat")
@@ -1349,7 +1407,7 @@ def chat_answer(u, text):
         return {"reply": "وصلت حد الاستخدام النهارده (" + str(lim) + " رسالة). بكرة يرجع تاني، أو فعّل كود اشتراك."}
     try:
         if _ASK:
-            reply = _ASK(chat_system(u), text, 0.4, 700) or ""
+            reply = _ASK(chat_system(u, mode), text, 0.4, 700) or ""
         else:
             reply = "المحرك مش متاح دلوقتي. جرب بعد شوية."
     except Exception as e:
@@ -1652,6 +1710,18 @@ def _handle(h, method, path, raw):
         _respond(h, 200, dash(u, tok=tok), set_cookies=[_cookie(CSRF, tok, 86400, http_only=False)])
         return True
 
+    if method == "GET" and path == "/app/chat":
+        if not u:
+            _redirect(h, "/")
+            return True
+        if trial_locked(u):
+            tok = csrf_token()
+            _respond(h, 200, dash(u, tok=tok), set_cookies=[_cookie(CSRF, tok, 86400, http_only=False)])
+            return True
+        tok = csrf_token()
+        _respond(h, 200, chat_page(u).replace("__CSRF__", tok), set_cookies=[_cookie(CSRF, tok, 86400, http_only=False)])
+        return True
+
     if method == "POST" and path == "/app/redeem":
         if not u:
             _redirect(h, "/")
@@ -1774,7 +1844,7 @@ def _handle(h, method, path, raw):
                                         ensure_ascii=False), "application/json; charset=utf-8")
             return True
         text = text[:2000]
-        out = chat_answer(u, text)
+        out = chat_answer(u, text, mode="voice")
         out["transcript"] = text
         if not out.get("locked"):
             try:
