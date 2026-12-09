@@ -17,12 +17,15 @@ import time
 import urllib.error
 import urllib.request
 
-EDITABLE = ("bot.py", "gen_files.py")
+EDITABLE = ("bot.py", "gen_files.py", "webapp.py")
+# ملفات الحماية: مش قابلة للتعديل من رفيق بأي حال
+PROTECTED_FILES = ("guard.py", "devmode.py")
 MAX_EDITS = 6
 MAX_CHANGED_LINES = 120
 MAX_EDIT_CHARS = 6000
 IMPORT_TIMEOUT = 90
 UNIT_TIMEOUT = 45
+SUITE_TIMEOUT = 150
 
 # anything that would let a change reach secrets, environment config or delete files
 BLOCK_PATTERNS = (
@@ -43,6 +46,55 @@ BLOCK_PATTERNS = (
     "git push",
     ".env",
 )
+
+# الدوال اللي فيها قرار الصلاحيات: أي تغيير في جسمها بيترفض إلا بأمر صريح من المالك
+PROTECTED_FUNCS = {
+    "bot.py": ("is_owner_chat", "dev_guard", "handle_dev", "handle_deploy", "sec_run"),
+    "webapp.py": ("is_admin", "owner_only", "audit_denied", "denied_page"),
+}
+
+# استدعاءات الحماية اللي لازم تفضل موجودة بنفس العدد على الأقل
+PROTECTED_CALLS = {
+    "bot.py": ("is_owner_chat(chat_id)", "guard.is_sensitive(", "dev_guard(chat_id"),
+    "webapp.py": ("owner_only(u)",),
+}
+
+
+def _func_block(src, name):
+    """جسم دالة على المستوى الأعلى، من غير أي حاجة بعدها."""
+    key = "def " + name + "("
+    i = src.find(key)
+    if i < 0:
+        return None
+    j = len(src)
+    for stop in ("\ndef ", "\nclass ", "\n@", "\nif __name__"):
+        k = src.find(stop, i + 1)
+        if 0 < k < j:
+            j = k
+    return src[i:j]
+
+
+def check_protected(old_files, new_files):
+    """بيمنع أي تعديل يلمس ملفات الحماية أو دوال الصلاحيات أو استدعاءاتها."""
+    for name in new_files:
+        if name in PROTECTED_FILES:
+            raise DevError("protected-file:" + name)
+    for name, funcs in PROTECTED_FUNCS.items():
+        old = old_files.get(name)
+        new = new_files.get(name)
+        if old is None or new is None:
+            continue
+        for fn in funcs:
+            a = _func_block(old, fn)
+            b = _func_block(new, fn)
+            if a is not None and a != b:
+                raise DevError("protected-rule:" + name + ":" + fn)
+    for name, calls in PROTECTED_CALLS.items():
+        old = old_files.get(name) or ""
+        new = new_files.get(name) or ""
+        for call in calls:
+            if old.count(call) > new.count(call):
+                raise DevError("protected-call:" + name + ":" + call)
 
 EDIT_SCHEMA = {
     "type": "OBJECT",
@@ -125,6 +177,8 @@ def apply_edits(files, edits):
             name = name.rsplit("/", 1)[-1]
         find = e.get("find") or ""
         replace = e.get("replace") or ""
+        if name in PROTECTED_FILES:
+            raise DevError("protected-file:" + name)
         if name not in EDITABLE:
             raise DevError("file-not-allowed:" + name)
         if len(find.strip()) < 8:
@@ -179,7 +233,8 @@ def _run(tmp, code, timeout):
 
 def test_files(files, base_dir, unit_test=""):
     """Compile, import, run the built-in smoke checks and the model's own test."""
-    report = {"compile": False, "import": False, "smoke": False, "unit": False, "error": ""}
+    report = {"compile": False, "import": False, "smoke": False, "unit": False,
+              "suite": False, "error": ""}
     tmp = _prepare_dir(files, base_dir)
     try:
         for name, src in files.items():
@@ -229,6 +284,58 @@ def test_files(files, base_dir, unit_test=""):
                 except subprocess.TimeoutExpired:
                     report["unit"] = False
                     report["error"] = "unit test timeout"
+
+        suite = run_suite(files, base_dir)
+        report["suite"] = bool(suite.get("ok"))
+        if not report["suite"]:
+            report["error"] = (report["error"] + " || " if report["error"] else "") + \
+                              "suite: " + str(suite.get("error") or "failed")[:240]
+        return report
+    except Exception as e:
+        report["error"] = type(e).__name__ + ": " + str(e)[:120]
+        return report
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def run_suite(files, base_dir):
+    """بيشغّل اختبارات المشروع الحقيقية (tests/) على النسخة المعدّلة — شبكة وقاعدة بيانات مقفولة."""
+    report = {"ok": False, "error": ""}
+    src = os.path.join(base_dir, "tests")
+    if not os.path.isdir(src):
+        report["error"] = "no-tests-dir"
+        return report
+    tmp = _prepare_dir(files, base_dir)
+    try:
+        for extra in ("devmode.py", "guard.py"):
+            p = os.path.join(base_dir, extra)
+            if os.path.exists(p):
+                shutil.copy(p, os.path.join(tmp, extra))
+        brains = os.path.join(base_dir, "brains")
+        if os.path.isdir(brains):
+            shutil.copytree(brains, os.path.join(tmp, "brains"),
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(src, os.path.join(tmp, "tests"))
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "TELEGRAM_BOT_TOKEN": "1:test",
+            "GEMINI_API_KEY": "test",
+            "OWNER_IDS": "1",
+            "OWNER_EMAILS": "owner@example.com",
+            "PYTHONPATH": tmp,
+            "HOME": tmp,
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        p = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-t", "."],
+                           cwd=tmp, env=env, capture_output=True, text=True, timeout=SUITE_TIMEOUT)
+        out = (p.stdout or "") + (p.stderr or "")
+        report["ok"] = p.returncode == 0
+        if not report["ok"]:
+            tail = [ln for ln in out.strip().splitlines() if ln.strip()][-4:]
+            report["error"] = " | ".join(tail)[:300]
+        return report
+    except subprocess.TimeoutExpired:
+        report["error"] = "suite timeout"
         return report
     except Exception as e:
         report["error"] = type(e).__name__ + ": " + str(e)[:120]
@@ -238,7 +345,8 @@ def test_files(files, base_dir, unit_test=""):
 
 
 def passed(report):
-    return bool(report.get("compile") and report.get("import") and report.get("unit"))
+    return bool(report.get("compile") and report.get("import") and report.get("unit")
+                and report.get("suite"))
 
 
 def diff_text(edits, limit=2600):
@@ -265,6 +373,7 @@ def describe(result):
     checks.append("ترجمة " + ("✅" if tests.get("compile") else "❌"))
     checks.append("تحميل البوت " + ("✅" if tests.get("import") else "❌"))
     checks.append("اختبار التعديل " + ("✅" if tests.get("unit") else "❌"))
+    checks.append("اختبارات المشروع " + ("✅" if tests.get("suite") else "❌"))
     lines.append("الاختبارات: " + " · ".join(checks))
     if int(result.get("attempts") or 1) > 1:
         if result.get("ready"):
@@ -362,7 +471,7 @@ def source_context(files, limit=160000):
     return "\n\n".join(parts)
 
 
-def stage(request, files, base_dir, gen, review, gh, day_key):
+def stage(request, files, base_dir, gen, review, gh, day_key, allow_protected=False):
     """Prepare, test and review a change; stage it on a branch when a token exists."""
     prompt = "## الكود الحالي\n\n" + source_context(files) + "\n\n## الطلب\n" + request
     note = ""
@@ -379,6 +488,8 @@ def stage(request, files, base_dir, gen, review, gh, day_key):
             raise DevError("needs-manual:" + (summary or "الطلب محتاج تنفيذ يدوي"))
         try:
             new_files, stats = apply_edits(files, edits)
+            if not allow_protected:
+                check_protected(files, new_files)
         except DevError as e:
             msg = str(e)
             if attempt < 2 and (msg.startswith("find-not-unique") or msg.startswith("find-too-short")):
