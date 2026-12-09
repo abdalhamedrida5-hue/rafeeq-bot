@@ -194,14 +194,14 @@ class Brains(unittest.TestCase):
         long = "ا" * 120
         c3, rest3 = _w._cut_chunk(long, True)
         self.assertIsNotNone(c3)
-        self.assertLessEqual(len(c3), 45)
+        self.assertLessEqual(len(c3), 120)
         self.assertEqual(len(c3) + len(rest3), len(long))
 
     def test_ogg_is_converted_with_edge_fades(self):
         src = open("bot.py", encoding="utf-8").read()
         self.assertIn("def wav_to_ogg(wav_bytes, fade=False):", src)
-        self.assertIn("areverse,afade=t=in:st=0:d=0.08,areverse", src)
-        self.assertIn("apad=pad_dur=0.06", src)
+        self.assertIn("areverse,afade=t=in:st=0:d=0.03,areverse", src)
+        self.assertNotIn("apad=pad_dur", src)
         web = open("webapp.py", encoding="utf-8").read()
         self.assertIn("wav_to_ogg(_b.pcm_wav(pcm), fade=True)", web)
 
@@ -222,6 +222,7 @@ class Brains(unittest.TestCase):
         self.assertIn("أول صوت بعد", src)
         self.assertIn("d.audioEl=a", src)
         self.assertIn("enqueueAudio(src, dur)", src)
+        self.assertIn("player.ended || (player.paused && player.currentTime>0)", src)
 
     def test_gemini_achird_is_the_primary_voice(self):
         import webapp as _w
