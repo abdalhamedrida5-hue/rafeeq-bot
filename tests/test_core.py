@@ -197,6 +197,14 @@ class Brains(unittest.TestCase):
         self.assertLessEqual(len(c3), 45)
         self.assertEqual(len(c3) + len(rest3), len(long))
 
+    def test_ogg_is_converted_with_edge_fades(self):
+        src = open("bot.py", encoding="utf-8").read()
+        self.assertIn("def wav_to_ogg(wav_bytes, fade=False):", src)
+        self.assertIn("areverse,afade=t=in:st=0:d=0.08,areverse", src)
+        self.assertIn("apad=pad_dur=0.06", src)
+        web = open("webapp.py", encoding="utf-8").read()
+        self.assertIn("wav_to_ogg(_b.pcm_wav(pcm), fade=True)", web)
+
     def test_ogg_seconds_reads_last_granule(self):
         import webapp as _w
         page = b"OggS" + b"\x00\x00" + (96000).to_bytes(8, "little") + b"\x00" * 20
