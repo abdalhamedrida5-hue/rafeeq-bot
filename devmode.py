@@ -456,9 +456,6 @@ class GitHub(object):
     def tag(self, name, sha):
         return self.call("POST", "/git/refs", {"ref": "refs/tags/" + name, "sha": sha})
 
-    def move_branch(self, branch, sha):
-        return self.call("PATCH", "/git/refs/heads/" + branch, {"sha": sha, "force": True})
-
 
 def source_context(files, limit=160000):
     """The current code, so the model can quote exact snippets to replace."""
@@ -540,26 +537,62 @@ def stage(request, files, base_dir, gen, review, gh, day_key, allow_protected=Fa
     return result
 
 
-def publish(pending, gh):
-    """Tag a backup of main, then fast-forward main to the staged branch."""
-    if not pending.get("staged") or not pending.get("branch"):
-        raise DevError("not-staged")
+def open_pr(gh, branch, title, body):
+    """بيفتح Pull Request من الفرع لـ main. الدمج بإيد المالك في جيت هاب، مش من البوت."""
     if gh is None:
         raise DevError("no-token")
-    cur = gh.branch_sha("main")
-    if pending.get("base_sha") and cur != pending["base_sha"]:
-        raise DevError("main-moved")
-    tag = "backup-" + time.strftime("%Y%m%d-%H%M%S")
-    gh.tag(tag, pending["base_sha"])
-    sha = gh.branch_sha(pending["branch"])
-    gh.move_branch("main", sha)
-    return {"tag": tag, "sha": sha[:7]}
+    res = gh.call("POST", "/pulls", {"head": branch, "base": "main",
+                                     "title": (title or "تعديل من رفيق")[:120],
+                                     "body": (body or "")[:4000]})
+    return {"number": res.get("number"), "url": res.get("html_url")}
 
 
-def rollback(gh, tag_name):
+def publish(pending, gh):
+    """مقفول عن قصد: البوت مبيعملش دمج ولا كتابة على main.
+
+    سلطة النشر خرجت من إيد البوت: البوت بيفتح PR بس، والمالك هو اللي يدمج في جيت هاب،
+    والنشر بيتنفذ من GitHub Actions بمفتاح في أسرار الريبو، مش في بيئة البوت.
+    """
+    raise DevError("publish-moved")
+
+
+def pr_body(pending):
+    tests = pending.get("tests") or {}
+    lines = ["طلب المالك: " + str(pending.get("request") or "")[:400], "",
+             "الملفات: " + ", ".join(pending.get("files") or []),
+             "الاختبارات: ترجمة " + ("ok" if tests.get("compile") else "fail")
+             + " · تحميل " + ("ok" if tests.get("import") else "fail")
+             + " · اختبار التعديل " + ("ok" if tests.get("unit") else "fail")
+             + " · اختبارات المشروع " + ("ok" if tests.get("suite") else "fail"),
+             "الخطورة: " + str(pending.get("risk") or "—"), ""]
+    return "\n".join(lines)
+
+
+def submit_pr(pending, gh):
+    """يفتح PR للتعديل الجاهز. مفيش أي كتابة على main من هنا."""
+    if not pending.get("staged") or not pending.get("branch"):
+        raise DevError("not-staged")
+    if not pending.get("ready"):
+        raise DevError("not-ready")
+    return open_pr(gh, pending["branch"],
+                   "رفيق: " + str(pending.get("summary") or "تعديل")[:90], pr_body(pending))
+
+
+def open_revert_pr(gh, tag_name):
+    """الرجوع بيبقى PR كمان: فرع من النسخة الاحتياطية، والمالك هو اللي يدمج."""
     if gh is None:
         raise DevError("no-token")
     sha = gh.call("GET", "/git/ref/tags/" + tag_name)["object"]["sha"]
-    gh.move_branch("main", sha)
-    return {"tag": tag_name, "sha": sha[:7]}
+    name = "revert-" + tag_name
+    try:
+        gh.create_branch(name, sha)
+    except Exception:
+        pass
+    return open_pr(gh, name, "رجوع للنسخة " + tag_name,
+                   "رجوع لنسخة " + tag_name + " (" + sha[:7] + ") بناءً على طلب المالك.")
+
+
+def rollback(gh, tag_name):
+    """قديم: كان بيحرّك main مباشرة. اتقفل — استخدم open_revert_pr."""
+    raise DevError("publish-moved")
 
