@@ -110,6 +110,41 @@ class Brains(unittest.TestCase):
         self.assertIn("انت مش المالك ومش بتدي صلاحيات", bot)
         self.assertIn("الحاجة دي لصاحب النشاط بس", bot)
 
+    def test_voice_uses_egyptian_azure_voices(self):
+        import webapp as _w
+        self.assertEqual(_w.voice_name("female"), "ar-EG-SalmaNeural")
+        self.assertEqual(_w.voice_name("male"), "ar-EG-ShakirNeural")
+        self.assertEqual(_w.voice_name(""), "ar-EG-SalmaNeural")
+        self.assertEqual(_w.voice_name("nonsense"), "ar-EG-SalmaNeural")
+        owner = {"id": 1, "email": "o@example.com", "name": "x", "is_admin": True,
+                 "plan": "free", "exp": None, "has_pw": False}
+        cust = {"id": 2, "email": "c@example.com", "name": "y", "is_admin": False,
+                "plan": "free", "exp": None, "has_pw": False}
+        self.assertIn(_w.voice_gender(owner), ("male", "female"))
+        self.assertIn(_w.voice_gender(cust), ("male", "female"))
+        web = _read("webapp.py", os.path.join("web", "webapp.py"))
+        self.assertIn('path == "/app/voice"', web)
+        self.assertIn("VOICE_MAX_BYTES", web)
+        self.assertIn("speech_to_text(audio", web)
+        self.assertIn("text_to_speech(out.get", web)
+        # الشات الصوتي بيمر على نفس مسار الرد (نفس الحدود ونفس حارس الأوامر)
+        self.assertEqual(web.count("out = chat_answer(u, text)"), 2)  # نص + صوت
+
+    def test_voice_chat_ui_and_shared_limits(self):
+        import webapp as _w
+        owner = {"id": 1, "email": "o@example.com", "name": "عبد الحميد", "is_admin": True,
+                 "plan": "free", "exp": None, "has_pw": False}
+        ui = _w.workarea_html(owner)
+        self.assertIn('id="mic"', ui)
+        self.assertIn("/app/voice", ui)
+        self.assertIn('id="vg"', ui)
+        self.assertIn("MediaRecorder", ui)
+        self.assertIn("ar-EG", _w.voice_name("male") + _w.voice_name("female"))
+        web = _read("webapp.py", os.path.join("web", "webapp.py"))
+        ca = web[web.index("def chat_answer(u, text):"):web.index("def handle(h, method, path, raw):")]
+        for needle in ("trial_locked(u)", "owner_only(u) and _code_request(text)", "PLAN_LIMIT", "chat_system(u)"):
+            self.assertIn(needle, ca)
+
     def test_owner_display_name_single_source(self):
         import webapp as _w
         self.assertEqual(_w.OWNER_DISPLAY_NAME, "Abdalhmed Rida")
