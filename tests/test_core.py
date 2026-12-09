@@ -194,7 +194,7 @@ class Brains(unittest.TestCase):
         long = "ا" * 120
         c3, rest3 = _w._cut_chunk(long, True)
         self.assertIsNotNone(c3)
-        self.assertLessEqual(len(c3), 80)
+        self.assertLessEqual(len(c3), 45)
         self.assertEqual(len(c3) + len(rest3), len(long))
 
     def test_ogg_seconds_reads_last_granule(self):
