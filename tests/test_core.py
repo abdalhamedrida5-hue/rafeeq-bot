@@ -128,22 +128,65 @@ class Brains(unittest.TestCase):
         self.assertIn("speech_to_text(audio", web)
         self.assertIn("text_to_speech(out.get", web)
         # الشات الصوتي بيمر على نفس مسار الرد (نفس الحدود ونفس حارس الأوامر)
-        self.assertEqual(web.count("out = chat_answer(u, text)"), 2)  # نص + صوت
+        self.assertEqual(web.count("out = chat_answer(u, text"), 2)  # نص + صوت
 
     def test_voice_chat_ui_and_shared_limits(self):
         import webapp as _w
         owner = {"id": 1, "email": "o@example.com", "name": "عبد الحميد", "is_admin": True,
                  "plan": "free", "exp": None, "has_pw": False}
-        ui = _w.workarea_html(owner)
+        ui = _w.chat_page(owner)
         self.assertIn('id="mic"', ui)
         self.assertIn("/app/voice", ui)
         self.assertIn('id="vg"', ui)
         self.assertIn("MediaRecorder", ui)
         self.assertIn("ar-EG", _w.voice_name("male") + _w.voice_name("female"))
         web = _read("webapp.py", os.path.join("web", "webapp.py"))
-        ca = web[web.index("def chat_answer(u, text):"):web.index("def handle(h, method, path, raw):")]
-        for needle in ("trial_locked(u)", "owner_only(u) and _code_request(text)", "PLAN_LIMIT", "chat_system(u)"):
+        ca = web[web.index("def chat_answer(u, text"):web.index("def handle(h, method, path, raw):")]
+        for needle in ("trial_locked(u)", "owner_only(u) and _code_request(text)", "PLAN_LIMIT", "chat_system(u, mode)"):
             self.assertIn(needle, ca)
+
+    def test_fullscreen_chat_like_whatsapp(self):
+        import webapp as _w
+        owner = {"id": 1, "email": "o@example.com", "name": "عبد الحميد", "is_admin": True,
+                 "plan": "free", "exp": None, "has_pw": False}
+        ui = _w.chat_page(owner)
+        self.assertIn("100dvh", ui)
+        self.assertIn("متصل", ui)
+        self.assertIn('class="cmp"', ui)
+        self.assertIn('id="recbar"', ui)
+        self.assertIn('id="tm"', ui)
+        self.assertIn("startTimer", ui)
+        self.assertIn("stopRec", ui)
+        self.assertIn("rec.onstop = async ()", ui)
+        self.assertIn("await sendVoice(", ui)
+        self.assertIn("if(d.audio){ wait.textContent=''", ui)   # صوت من غير نص
+        self.assertIn("bubbleAudio(wait", ui)
+        self.assertIn("say(wait, d.reply||d.error", ui)
+        web = _read("webapp.py", os.path.join("web", "webapp.py"))
+        self.assertIn('path == "/app/chat":', web)
+
+    def test_egyptian_dialect_and_voice_style(self):
+        import webapp as _w
+        owner = {"id": 1, "email": "o@example.com", "name": "Abdalhmed Rida", "is_admin": True,
+                 "plan": "free", "exp": None, "has_pw": False}
+        cust = {"id": 2, "email": "c@example.com", "name": "y", "is_admin": False,
+                "plan": "free", "exp": None, "has_pw": False}
+        for u in (owner, cust):
+            self.assertIn("العامية المصرية", _w.chat_system(u))
+            self.assertIn("ممنوع الفصحى", _w.chat_system(u))
+            self.assertIn("العامية المصرية", _w.chat_system(u, "voice"))
+            self.assertIn("هيتحول لصوت", _w.chat_system(u, "voice"))
+        self.assertNotIn("هيتحول لصوت", _w.chat_system(owner))
+
+    def test_for_voice_strips_markup(self):
+        import webapp as _w
+        dirty = "**أهلاً**\n- جرب تحدّث الإضافات\n- https://example.com/x\n`SSL`"
+        clean = _w.for_voice(dirty)
+        for bad in ("**", "https://", "`", "- "):
+            self.assertNotIn(bad, clean)
+        self.assertIn("أهلاً", clean)
+        self.assertIn("جرب تحدّث الإضافات", clean)
+        self.assertEqual(_w.for_voice(""), "")
 
     def test_owner_display_name_single_source(self):
         import webapp as _w
@@ -170,9 +213,9 @@ class Brains(unittest.TestCase):
         self.assertNotIn("زبون", o.split("ممنوع")[0])  # مفيش نداء «زبون» في سياق المالك
         self.assertNotIn("المالك الوحيد", c)
         self.assertIn("عميل عادي", c)
-        self.assertEqual(_w.chat_system(None), _w.CUSTOMER_SYSTEM)
+        self.assertIn(_w.CUSTOMER_SYSTEM, _w.chat_system(None))
         web = _read("webapp.py", os.path.join("web", "webapp.py"))
-        self.assertIn("chat_system(u)", web)          # الشات بيستخدم السياق حسب الهوية
+        self.assertIn("chat_system(u, mode)", web)    # الشات بيستخدم السياق حسب الهوية والنوع
         self.assertIn("owner_only(u)", web)           # حارس الأوامر الحساسة زي ما هو
 
     def test_code_request_gate_blocks_owner_claims(self):
