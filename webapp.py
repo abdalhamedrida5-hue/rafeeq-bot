@@ -888,7 +888,7 @@ function voiceBubble(src, mine, autoplay){
   a.addEventListener('ended', ()=>{ btn.innerHTML=I_PLAY; paint(); });
   btn.addEventListener('click', ()=>{ if(a.paused){ a.play().catch(()=>{}); } else { a.pause(); } });
   a.addEventListener('play', ()=>btn.innerHTML=I_PAUSE); a.addEventListener('pause', ()=>btn.innerHTML=I_PLAY);
-  chat.appendChild(d); chat.scrollTop=chat.scrollHeight;
+  chat.appendChild(d); chat.scrollTop=chat.scrollHeight; d.audioEl=a;
   if(autoplay){ a.play().catch(()=>{}); }
   return d;
 }
@@ -938,22 +938,51 @@ mic.addEventListener('pointerdown', e=>{ e.preventDefault(); try{ mic.setPointer
 mic.addEventListener('pointerup', e=>{ e.preventDefault(); stopRec(); });
 mic.addEventListener('pointercancel', ()=>stopRec());
 mic.addEventListener('contextmenu', e=>e.preventDefault());
+let player=null, q=[], tRelease=0;
+function enqueueAudio(src){
+  q.push(src);
+  if(!player){ const b=voiceBubble(src,false,true); player=b.audioEl; player.addEventListener('ended', advanceAudio); }
+}
+function advanceAudio(){
+  q.shift();
+  if(q.length && player){ player.src=q[0]; player.play().catch(()=>{}); }
+}
 async function sendVoice(blob){
   if(blob.size < 1200){ vst.textContent='التسجيل قصير أوي، جرب تاني.'; return; }
+  tRelease = performance.now();
   voiceBubble(URL.createObjectURL(blob), true, false);
   const wait = add('bot'); say(wait,'بسمعك…');
   vst.textContent='بسمع الرسالة…';
+  player=null; q=[];
+  let gotAudio=false, note='', errText='', firstMs=0;
   try{
     const bytes = new Uint8Array(await blob.arrayBuffer());
     let bin=''; for(let i=0;i<bytes.length;i+=0x8000){ bin += String.fromCharCode.apply(null, bytes.subarray(i,i+0x8000)); }
-    const r = await fetch('/app/voice',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF':csrf},
+    const r = await fetch('/app/voice/stream',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF':csrf},
       body:JSON.stringify({audio:btoa(bin), mime:(blob.type||'audio/webm'), voice:document.getElementById('vg').value})});
-    const d = await r.json();
-    wait.remove();
-    if(d.audio){ voiceBubble('data:'+(d.mime||'audio/mpeg')+';base64,'+d.audio, false, true); vst.textContent = d.voice_note || ''; }
-    else { const e2=add('bot'); say(e2, d.voice_error||d.error||'مش عارف أرد دلوقتي.'); vst.textContent=''; }
-  }catch(err){ wait.remove(); const e3=add('bot'); say(e3,'الشبكة وقعت. جرب تاني.'); vst.textContent=''; }
-  chat.scrollTop = chat.scrollHeight;
+    if(!r.ok || !r.body) throw new Error('no-stream');
+    const rd = r.body.getReader(), dec = new TextDecoder();
+    let buf='';
+    while(true){
+      const st = await rd.read(); if(st.done) break;
+      buf += dec.decode(st.value,{stream:true});
+      let i;
+      while((i=buf.indexOf('\n'))>=0){
+        const line=buf.slice(0,i); buf=buf.slice(i+1);
+        if(!line.trim()) continue;
+        let ev; try{ ev=JSON.parse(line); }catch(_){ continue; }
+        if(ev.t==='audio'){
+          if(!gotAudio){ gotAudio=true; firstMs=Math.round(performance.now()-tRelease); if(wait.parentNode) wait.remove(); }
+          enqueueAudio('data:'+(ev.mime||'audio/ogg')+';base64,'+ev.audio);
+        } else if(ev.t==='voice_note'){ note=ev.text||''; }
+        else if(ev.t==='reply'||ev.t==='error'){ errText=ev.voice_error||ev.reply||ev.error||''; }
+      }
+    }
+  }catch(err){ if(!errText) errText='الشبكة وقعت. جرب تاني.'; }
+  if(wait.parentNode) wait.remove();
+  if(!gotAudio){ const e2=add('bot'); say(e2, errText||'مش عارف أرد دلوقتي.'); vst.textContent=''; }
+  else { vst.textContent = (note? note+' · ':'') + 'أول صوت بعد ' + (firstMs/1000).toFixed(1) + ' ث'; }
+  chat.scrollTop=chat.scrollHeight;
 }
 </script></body></html>"""
 
@@ -1498,6 +1527,215 @@ def speak_with_fallback(text, gender):
     return b"", "", "", gender, tries
 
 
+def ask_stream(system, prompt, temperature=0.4, max_tokens=700):
+    """رد الموديل وهو بيتكتب (SSE) — عشان أول جملة تتكلم قبل ما الرد كله يخلص."""
+    import bot as _b
+    body = {"system_instruction": {"parts": [{"text": system}]},
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens}}
+    good = _b.GOOD.get("m") if hasattr(_b, "GOOD") else None
+    order = ([good] if good else []) + [m for m in _b.MODELS if m != good]
+    for model in order[:3]:
+        url = ("https://generativelanguage.googleapis.com/v1beta/models/" + model
+               + ":streamGenerateContent?alt=sse&key=" + _b.GEMINI_KEY)
+        req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
+        got = False
+        try:
+            with urllib.request.urlopen(req, timeout=90) as r:
+                for line in r:
+                    line = line.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    pay = line[5:].strip()
+                    if not pay or pay == "[DONE]":
+                        continue
+                    try:
+                        d = json.loads(pay)
+                    except Exception:
+                        continue
+                    cand = (d.get("candidates") or [{}])[0]
+                    for part in (cand.get("content") or {}).get("parts") or []:
+                        t = part.get("text") or ""
+                        if t:
+                            got = True
+                            yield t
+            if got:
+                _b.GOOD["m"] = model
+                return
+            print("stream empty", model, flush=True)
+        except Exception as e:
+            print("stream fail", model, type(e).__name__, str(e)[:120], flush=True)
+
+
+_SAY_END = ".!?؟…\n"
+
+
+def _cut_chunk(buf, first=False):
+    """يقطع أول جملة كاملة عشان تنطق بدري (أول جزء قصير)، ولو مفيش يرجع الباقي زي ما هو."""
+    lo = 12 if first else 28
+    hi = 80 if first else 200
+    cut = None
+    for i, ch in enumerate(buf):
+        if i + 1 >= lo and ch in _SAY_END:
+            cut = i + 1
+            break
+    if cut is None and len(buf) >= hi:
+        k = buf.rfind("،", 0, hi)
+        cut = (k + 1) if k > lo else hi
+    if cut is None:
+        return None, buf
+    return buf[:cut], buf[cut:]
+
+
+def voice_gate(u, text):
+    """نفس بوابات الرد النصي — بترجع dict لو الرد واقف، أو None لو ماشي."""
+    if trial_locked(u):
+        log_event(u["id"], "trial_locked", "voice")
+        return {"reply": trial_message(), "locked": True}
+    if not owner_only(u) and _code_request(text):
+        audit_denied(u["email"], "chat_code_request", text[:80])
+        return {"reply": "الحاجة دي لصاحب النشاط بس."}
+    lim = PLAN_LIMIT.get(u["plan"], PLAN_LIMIT["free"])["chat"]
+    if usage_today(u["id"]) >= lim:
+        return {"reply": "وصلت حد الاستخدام النهارده (" + str(lim) + " رسالة). بكرة يرجع تاني، أو فعّل كود اشتراك."}
+    return None
+
+
+def _nd_start(h):
+    """بداية رد متدفق (سطر JSON لكل جزء) — أول صوت يوصل للمتصفح قبل ما الرد يكمل."""
+    h.send_response(200)
+    h.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+    h.send_header("Cache-Control", "no-store")
+    h.send_header("X-Content-Type-Options", "nosniff")
+    h.send_header("Connection", "close")
+    h.end_headers()
+
+
+def _nd(h, obj):
+    try:
+        h.wfile.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+        h.wfile.flush()
+        return True
+    except Exception:
+        return False
+
+
+def voice_stream(h, u, js, gender):
+    """المسار السريع: تفريغ → رد متدفق → أول جملة تتكلم فوراً والباقي وراها."""
+    import queue as _queue
+    import concurrent.futures as _cf
+    mime = (js.get("mime") or "audio/webm").split(";")[0].strip()[:40] or "audio/webm"
+    try:
+        audio = base64.b64decode(js.get("audio") or "", validate=False)
+    except Exception:
+        audio = b""
+    if len(audio) < VOICE_MIN_BYTES:
+        _respond(h, 400, json.dumps({"error": "التسجيل قصير أوي، جرب تاني."}, ensure_ascii=False),
+                 "application/json; charset=utf-8")
+        return True
+    if len(audio) > VOICE_MAX_BYTES:
+        _respond(h, 413, json.dumps({"error": "التسجيل طويل أوي."}, ensure_ascii=False),
+                 "application/json; charset=utf-8")
+        return True
+    t0 = time.time()
+    try:
+        text = speech_to_text(audio, mime)
+    except Exception as e:
+        print("voice stt error", type(e).__name__, str(e)[:160], flush=True)
+        text = ""
+    if not text or "غير واضح" in text:
+        _respond(h, 200, json.dumps({"reply": "الكلام مش واضح. جرب تسجل تاني."}, ensure_ascii=False),
+                 "application/json; charset=utf-8")
+        return True
+    text = text[:2000]
+    stt_ms = int((time.time() - t0) * 1000)
+    gate = voice_gate(u, text)
+    _nd_start(h)
+    _nd(h, {"t": "transcript", "text": text, "ms": stt_ms})
+    if gate:
+        _nd(h, {"t": "reply", "reply": gate.get("reply", "")})
+        _nd(h, {"t": "done", "ms": {"stt": stt_ms}})
+        return True
+
+    pool = _cf.ThreadPoolExecutor(max_workers=3)
+    text_q = _queue.Queue()
+
+    def _pump():
+        try:
+            for delta in ask_stream(chat_system(u, "voice"), text, 0.4, 700):
+                text_q.put(delta)
+        except Exception as e:
+            print("stream pump error", type(e).__name__, str(e)[:120], flush=True)
+        text_q.put(None)
+
+    threading.Thread(target=_pump, daemon=True).start()
+    pending, said, labels = [], [], []
+    buf = ""
+    first = True
+    t_llm = time.time()
+    llm_first = None
+    first_audio_ms = None
+    sent_any = False
+    failed = 0
+
+    def _drain(block=False):
+        nonlocal first_audio_ms, sent_any, failed
+        while pending:
+            f = pending[0]
+            if not block and not f.done():
+                break
+            try:
+                data, m, label, g, tries = f.result(timeout=120)
+            except Exception:
+                data, m, label = b"", "", ""
+            pending.pop(0)
+            if data:
+                if first_audio_ms is None:
+                    first_audio_ms = int((time.time() - t0) * 1000)
+                labels.append(label)
+                if _nd(h, {"t": "audio", "audio": base64.b64encode(data).decode(),
+                           "mime": m or "audio/ogg", "voice": label}):
+                    sent_any = True
+            else:
+                failed += 1
+
+    done_llm = False
+    while not done_llm:
+        delta = text_q.get()
+        if delta is None:
+            break
+        if llm_first is None:
+            llm_first = int((time.time() - t_llm) * 1000)
+        buf += delta
+        chunk, buf = _cut_chunk(buf, first)
+        if chunk:
+            said.append(chunk)
+            pending.append(pool.submit(speak_with_fallback, chunk, gender))
+            first = False
+        _drain(False)
+    if buf.strip():
+        said.append(buf)
+        pending.append(pool.submit(speak_with_fallback, buf, gender))
+    _drain(True)
+    pool.shutdown(wait=False)
+    reply = "".join(said).strip()
+    if reply:
+        try:
+            q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'user',%s)", (u["id"], text))
+            q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'assistant',%s)", (u["id"], reply))
+        except Exception:
+            pass
+        log_event(u["id"], "chat", text[:120])
+    if not sent_any:
+        _nd(h, {"t": "error", "voice_error": "الصوت مش راضي يشتغل دلوقتي. جرب تاني بعد لحظة، أو اكتب سؤالك."})
+        print("voice stream all tts failed", failed, flush=True)
+    elif labels and not str(labels[0]).startswith("gemini"):
+        _nd(h, {"t": "voice_note", "text": "الصوت الأساسي مش راضي يشتغل دلوقتي، فرديت بصوت احتياطي"})
+    _nd(h, {"t": "done", "ms": {"stt": stt_ms, "llm_first": llm_first,
+                                "first_audio": first_audio_ms, "total": int((time.time() - t0) * 1000)}})
+    return True
+
+
 def chat_answer(u, text, mode="text"):
     """مسار الرد الموحّد للنص والصوت: نفس حد التجربة، نفس حارس الأوامر، نفس السياق."""
     if trial_locked(u):
@@ -1909,6 +2147,18 @@ def _handle(h, method, path, raw):
         out = chat_answer(u, text)
         _respond(h, 200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
         return True
+
+    if method == "POST" and path == "/app/voice/stream":
+        if not u:
+            _respond(h, 401, json.dumps({"error": "مش مسجل دخول"}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        if not _csrf_ok(h, form, js):
+            _respond(h, 403, json.dumps({"error": "الجلسة قديمة، اعمل تحديث"}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        g = (js.get("voice") or "").strip().lower()
+        if g not in ("male", "female"):
+            g = voice_gender(u)
+        return voice_stream(h, u, js, g)
 
     if method == "POST" and path == "/app/voice":
         if not u:

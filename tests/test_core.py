@@ -160,7 +160,7 @@ class Brains(unittest.TestCase):
         self.assertIn("stopRec", ui)
         self.assertIn("rec.onstop = async ()", ui)
         self.assertIn("await sendVoice(", ui)
-        self.assertIn("if(d.audio){ voiceBubble(", ui)   # صوت من غير نص
+        self.assertIn("enqueueAudio(", ui)   # صوت من غير نص، بيتكلم أول جزء بدري
         self.assertIn("vbub", ui)
         self.assertIn("say(wait, d.reply||d.error", ui)
         web = _read("webapp.py", os.path.join("web", "webapp.py"))
@@ -178,6 +178,31 @@ class Brains(unittest.TestCase):
             self.assertIn("العامية المصرية", _w.chat_system(u, "voice"))
             self.assertIn("هيتحول لصوت", _w.chat_system(u, "voice"))
         self.assertNotIn("هيتحول لصوت", _w.chat_system(owner))
+
+    def test_voice_chunks_start_small_then_grow(self):
+        import webapp as _w
+        c1, rest = _w._cut_chunk("أهلاً يا صاحبي. إزيك النهاردة؟", True)
+        self.assertEqual(c1, "أهلاً يا صاحبي.")
+        self.assertEqual(rest, " إزيك النهاردة؟")
+        c2, rest2 = _w._cut_chunk("أهلاً يا صاحبي", True)
+        self.assertIsNone(c2)
+        self.assertEqual(rest2, "أهلاً يا صاحبي")
+        long = "ا" * 120
+        c3, rest3 = _w._cut_chunk(long, True)
+        self.assertIsNotNone(c3)
+        self.assertLessEqual(len(c3), 80)
+        self.assertEqual(len(c3) + len(rest3), len(long))
+
+    def test_voice_stream_route_and_client_wired(self):
+        import webapp as _w
+        src = open(_w.__file__, encoding="utf-8").read()
+        self.assertIn('path == "/app/voice/stream"', src)
+        self.assertIn("/app/voice/stream", src)
+        self.assertIn("def voice_stream(h, u, js, gender):", src)
+        self.assertIn("def ask_stream(", src)
+        self.assertIn("streamGenerateContent?alt=sse", src)
+        self.assertIn("أول صوت بعد", src)
+        self.assertIn("d.audioEl=a", src)
 
     def test_gemini_achird_is_the_primary_voice(self):
         import webapp as _w
