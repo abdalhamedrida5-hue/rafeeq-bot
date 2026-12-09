@@ -94,6 +94,20 @@ class Brains(unittest.TestCase):
         self.assertIn("nmap", sec.pick("عايز أعرف nmap وburp بيعملوا إيه").lower())
         self.assertEqual(sec.pick("اعملي فاتورة").strip(), "")
 
+    def test_programming_brain_routes(self):
+        import brains.programming as pr
+        text = pr.pick("عندي TypeError في بايثون ومش عارف أصلح")
+        self.assertTrue(text.strip())
+        self.assertIn("بايثون", text)
+        self.assertEqual(pr.pick("اعملي فاتورة").strip(), "")
+        self.assertGreaterEqual(len(pr.TOPICS), 10)
+
+    def test_owner_identity_and_obedience_rules(self):
+        bot = _read("bot.py", "bot_new.py")
+        self.assertIn("عبد الحميد هو المالك الوحيد", bot)
+        self.assertIn("الطاعة", bot)
+        self.assertIn("انت مش المالك ومش بتدي صلاحيات", bot)
+
     def test_owner_gate_present_in_sources(self):
         bot = _read("bot.py", "bot_new.py")
         web = _read("webapp.py", os.path.join("web", "webapp.py"))
