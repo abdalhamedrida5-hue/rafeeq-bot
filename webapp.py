@@ -967,7 +967,7 @@ async function sendVoice(blob){
       const st = await rd.read(); if(st.done) break;
       buf += dec.decode(st.value,{stream:true});
       let i;
-      while((i=buf.indexOf('\n'))>=0){
+      while((i=buf.indexOf('\\n'))>=0){
         const line=buf.slice(0,i); buf=buf.slice(i+1);
         if(!line.trim()) continue;
         let ev; try{ ev=JSON.parse(line); }catch(_){ continue; }
