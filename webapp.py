@@ -947,11 +947,17 @@ mic.addEventListener('contextmenu', e=>e.preventDefault());
 let player=null, q=[], tRelease=0;
 function enqueueAudio(src, dur){
   q.push({src:src, dur:dur||0});
-  if(!player){ const b=voiceBubble(src,false,true,dur); player=b.audioEl; player.addEventListener('ended', advanceAudio); }
+  if(!player){ const b=voiceBubble(src,false,true,dur); player=b.audioEl; player.addEventListener('ended', advanceAudio); return; }
+  // جزء جديد وصل بعد ما اللي قبله خلص: لازم يتشغل على طول، مش يستنى حدث مش جاي
+  if(q.length===1 && (player.ended || (player.paused && player.currentTime>0))) startPart();
+}
+function startPart(){
+  if(!player || !q.length) return;
+  player.knownDur=q[0].dur; player.src=q[0].src; player.play().catch(()=>{});
 }
 function advanceAudio(){
   q.shift();
-  if(q.length && player){ player.knownDur=q[0].dur; player.src=q[0].src; player.play().catch(()=>{}); }
+  if(q.length) startPart();
 }
 async function sendVoice(blob){
   if(blob.size < 1200){ vst.textContent='التسجيل قصير أوي، جرب تاني.'; return; }
@@ -1634,16 +1640,16 @@ _SAY_END = ".!?؟…\n"
 
 def _cut_chunk(buf, first=False):
     """يقطع أول جملة كاملة عشان تنطق بدري (أول جزء قصير)، ولو مفيش يرجع الباقي زي ما هو."""
-    lo = 12 if first else 28
-    hi = 45 if first else 200
+    lo = 12 if first else 25
+    hard = 120 if first else 220      # لو الجملة طويلة أوي: نقص عند فاصلة، وبعدها بس عند مسافة
     cut = None
     for i, ch in enumerate(buf):
         if i + 1 >= lo and ch in _SAY_END:
             cut = i + 1
             break
-    if cut is None and len(buf) >= hi:
-        k = max(buf.rfind("،", 0, hi), buf.rfind(" ", 0, hi))
-        cut = (k + 1) if k > lo else hi
+    if cut is None and len(buf) >= hard:
+        k = max(buf.rfind("،", 0, hard), buf.rfind(" ", 0, hard))
+        cut = (k + 1) if k > lo else hard
     if cut is None:
         return None, buf
     return buf[:cut], buf[cut:]
