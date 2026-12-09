@@ -1551,7 +1551,7 @@ def tts_gemini(text, gender="male"):
     """الصوت الأساسي: Gemini TTS بصوت Achird (نفس الصوت اللي المستخدم سمعه) مع تعليمات الأداء."""
     import bot as _b
     pcm, _model = _tts_pcm(text, "Achird", VOICE_PERFORMANCE)
-    ogg = _b.wav_to_ogg(_b.pcm_wav(pcm))
+    ogg = _b.wav_to_ogg(_b.pcm_wav(pcm), fade=True)
     if ogg:
         return ogg, "audio/ogg", "gemini:Achird"
     return b"", "", ""
