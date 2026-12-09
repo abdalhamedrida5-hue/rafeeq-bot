@@ -152,6 +152,12 @@ class Brains(unittest.TestCase):
         self.assertIn(_w.STORE_URL, page)
         self.assertNotIn("كلّم رفيق", page)
 
+    def test_landing_page_shows_trial_days(self):
+        import webapp as _w
+        page = _w.landing()
+        self.assertIn(str(_w.TRIAL_DAYS) + " أيام كاملة", page)
+        self.assertIn("من غير كارت", page)
+
     def test_trial_paid_and_owner_never_locked(self):
         import datetime as _dt
         import webapp as _w
