@@ -1,0 +1,108 @@
+# -*- coding: utf-8 -*-
+"""اختبارات الحماية — بتتشغّل قبل أي نشر (devmode.run_suite) وبره النشر كمان.
+
+مفيش شبكة ومفيش قاعدة بيانات هنا: كل الاختبارات على دوال نقية أو على نص الملفات.
+"""
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+
+import devmode
+import guard
+
+
+def _read(*names):
+    """أحدث نسخة متاحة من الملفات المرشحة (في مجلد النسخة المعدّلة أو في الريبو)."""
+    best, best_m = None, -1
+    for n in names:
+        p = os.path.join(ROOT, n)
+        if os.path.exists(p) and os.path.getmtime(p) > best_m:
+            best, best_m = p, os.path.getmtime(p)
+    if best is None:
+        raise AssertionError("ملف مش موجود: " + ", ".join(names))
+    with open(best, encoding="utf-8") as f:
+        return f.read()
+
+
+class OwnerLayer(unittest.TestCase):
+    def test_owner_from_env(self):
+        os.environ["OWNER_IDS"] = "111, 222"
+        self.assertTrue(guard.is_owner_id("111"))
+        self.assertTrue(guard.is_owner_id(222))
+        self.assertFalse(guard.is_owner_id("333"))
+        os.environ["OWNER_EMAILS"] = "boss@example.com"
+        self.assertTrue(guard.is_owner_user({"email": "BOSS@example.com"}))
+        self.assertFalse(guard.is_owner_user({"email": "someone@example.com"}))
+        self.assertFalse(guard.is_owner_user(None))
+
+    def test_no_owner_when_env_empty(self):
+        os.environ["OWNER_IDS"] = ""
+        os.environ["OWNER_EMAILS"] = ""
+        self.assertFalse(guard.is_owner_id("5319908359"))
+        self.assertFalse(guard.is_owner_email("abdalhamedrida5@gmail.com"))
+
+    def test_sensitive_commands(self):
+        for t in ("/dev اعمل حاجة", "dev x", "/deploy yes", "deploy yes", "/rollback",
+                  "/scan x", "/rule x", "/asset add x"):
+            self.assertTrue(guard.is_sensitive(t), t)
+        for t in ("ازيك", "عايز فاتورة", "report", "الميزانية", "اعمل لي تقرير"):
+            self.assertFalse(guard.is_sensitive(t), t)
+
+
+class DevGuards(unittest.TestCase):
+    def setUp(self):
+        self.files = {
+            "bot.py": "x = 1\n\n\ndef handle_deploy(chat_id, text):\n    return 1\n",
+            "gen_files.py": "y = 2\n",
+        }
+
+    def test_protected_file_refused(self):
+        with self.assertRaises(devmode.DevError) as cm:
+            devmode.apply_edits({"guard.py": "a = 1\n"},
+                                [{"file": "guard.py", "find": "a = 1\n", "replace": "a = 2\n"}])
+        self.assertIn("protected", str(cm.exception))
+
+    def test_blocked_pattern(self):
+        with self.assertRaises(devmode.DevError):
+            devmode.apply_edits(self.files, [{
+                "file": "gen_files.py", "find": "y = 2",
+                "replace": "y = 2\nimport os\nk = os.environ['GEMINI_API_KEY']"}])
+
+    def test_protected_function_change_refused(self):
+        new = {"bot.py": "x = 1\n\n\ndef handle_deploy(chat_id, text):\n    return 2\n"}
+        with self.assertRaises(devmode.DevError) as cm:
+            devmode.check_protected(self.files, new)
+        self.assertIn("protected", str(cm.exception))
+
+    def test_normal_change_allowed(self):
+        devmode.check_protected(self.files, {"gen_files.py": "y = 3\n"})
+
+    def test_parse_deploy(self):
+        self.assertEqual(devmode.parse_deploy("deploy yes"), "yes")
+        self.assertEqual(devmode.parse_deploy("ديبلوي تمام"), "yes")
+        self.assertEqual(devmode.parse_deploy("deploy no"), "no")
+        self.assertIsNone(devmode.parse_deploy("مش متأكد"))
+
+
+class Brains(unittest.TestCase):
+    def test_security_brain_routes(self):
+        import brains.security as sec
+        self.assertIn("nmap", sec.pick("عايز أعرف nmap وburp بيعملوا إيه").lower())
+        self.assertEqual(sec.pick("اعملي فاتورة").strip(), "")
+
+    def test_owner_gate_present_in_sources(self):
+        bot = _read("bot.py", "bot_new.py")
+        web = _read("webapp.py", os.path.join("web", "webapp.py"))
+        self.assertIn("is_owner_chat(chat_id)", bot)
+        self.assertIn("guard.is_sensitive(", bot)
+        self.assertIn("owner_only(u)", web)
+        self.assertIn("def denied_page(", web)
+        self.assertIn("audit_denied(", web)
+
+
+if __name__ == "__main__":
+    unittest.main()
