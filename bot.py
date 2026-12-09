@@ -2079,7 +2079,11 @@ def stt(audio, mime="audio/ogg", deadline=0):
         {"text": "اكتب النص اللي في التسجيل الصوتي بالحرف من غير تعليق. لو مفيش كلام مفهوم اكتب: غير واضح"}]}],
         "generationConfig": {"temperature": 0, "maxOutputTokens": 300}}
     t_end = (time.time() + deadline) if deadline else 0
-    for model in [VOICE_STT_MODEL, "gemini-3.8-flash", "gemini-flash-latest"]:
+    stt_models = []
+    for m in [VOICE_STT_MODEL, "gemini-3.8-flash", "gemini-flash-latest"] + list(MODELS):
+        if m and m not in stt_models:
+            stt_models.append(m)
+    for model in stt_models:
         for attempt in range(2):
             if t_end and time.time() >= t_end:
                 print("stt deadline reached", model, flush=True)
