@@ -230,6 +230,24 @@ def log_event(uid, kind, detail=""):
         pass
 
 
+def owner_only(u):
+    """طبقة صلاحيات المالك: هو الحساب الوحيد المسموح له بالأوامر الحساسة."""
+    return bool(u) and is_admin(u)
+
+
+def audit_denied(actor, action, target="", why="not_owner"):
+    """كل محاولة من حساب مش مالك بتتسجل — حتى لو اترفضت."""
+    audit(actor or "anonymous", "denied:" + action, target, {"reason": why})
+
+
+def denied_page(u, note=""):
+    return page("مش متاحة لحسابك",
+                '<div class="card"><h2>الخدمة دي مش متاحة لحسابك</h2>'
+                '<p class="muted">الأمر ده لصاحب الخدمة بس. حسابك شغال عادي في كل أدوات لوحتك.</p>'
+                + ('<p class="muted">' + html.escape(note) + "</p>" if note else "") +
+                '<p><a class="btn" href="/app">لوحتي</a></p></div>', u)
+
+
 def audit(actor, action, target="", detail=None):
     try:
         q("INSERT INTO audit_log (actor,action,target,detail) VALUES (%s,%s,%s,%s)",
@@ -1460,16 +1478,21 @@ def _handle(h, method, path, raw):
         return True
 
     if method == "GET" and path == "/admin":
-        if not u or not is_admin(u):
-            _respond(h, 403, page("ممنوع", '<div class="card">الصفحة دي لصاحب الموقع بس.</div>', u))
+        if not owner_only(u):
+            audit_denied((u or {}).get("email", ""), "admin_page", "")
+            _respond(h, 403, denied_page(u))
             return True
         tok = csrf_token()
         _respond(h, 200, admin_page(u, tok=tok), set_cookies=[_cookie(CSRF, tok, 86400, http_only=False)])
         return True
 
     if method == "POST" and path == "/admin/codes":
-        if not u or not is_admin(u) or not _csrf_ok(h, form, js):
-            _respond(h, 403, page("ممنوع", '<div class="card">مش مسموح.</div>', u))
+        if not owner_only(u):
+            audit_denied((u or {}).get("email", ""), "admin_codes", "")
+            _respond(h, 403, denied_page(u))
+            return True
+        if not _csrf_ok(h, form, js):
+            _respond(h, 403, page("ممنوع", '<div class="card">الجلسة قديمة، جرب تاني.</div>', u))
             return True
         plan = form.get("plan") if form.get("plan") in ("monthly", "yearly") else "monthly"
         try:
@@ -1494,8 +1517,12 @@ def _handle(h, method, path, raw):
         return True
 
     if method == "POST" and path == "/admin/user":
-        if not u or not is_admin(u) or not _csrf_ok(h, form, js):
-            _respond(h, 403, page("ممنوع", '<div class="card">مش مسموح.</div>', u))
+        if not owner_only(u):
+            audit_denied((u or {}).get("email", ""), "admin_user", (form.get("action") or ""))
+            _respond(h, 403, denied_page(u))
+            return True
+        if not _csrf_ok(h, form, js):
+            _respond(h, 403, page("ممنوع", '<div class="card">الجلسة القديمة، جرب تاني.</div>', u))
             return True
         try:
             uid = int(form.get("uid") or 0)
@@ -1519,8 +1546,12 @@ def _handle(h, method, path, raw):
         return True
 
     if method == "POST" and path == "/admin/scan":
-        if not u or not is_admin(u) or not _csrf_ok(h, form, js):
-            _respond(h, 403, page("ممنوع", '<div class="card">مش مسموح.</div>', u))
+        if not owner_only(u):
+            audit_denied((u or {}).get("email", ""), "scan", (form.get("host") or "")[:120])
+            _respond(h, 403, denied_page(u, "الفحص الأمني متاح لصاحب الخدمة بس."))
+            return True
+        if not _csrf_ok(h, form, js):
+            _respond(h, 403, page("ممنوع", '<div class="card">الجلسة قديمة، جرب تاني.</div>', u))
             return True
         host = (form.get("host") or "").strip().lower()
         if host not in OWNER_ASSETS:
