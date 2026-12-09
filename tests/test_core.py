@@ -123,6 +123,55 @@ class Brains(unittest.TestCase):
         self.assertFalse(gate("إزاي أصلح شاشة الموبايل المكسورة"))
         self.assertIn("الحاجة دي لصاحب النشاط بس", web)
 
+    def test_trial_new_account_gets_seven_days(self):
+        import datetime as _dt
+        import webapp as _w
+        u = {"id": 0, "email": "trial@example.com", "name": "تجربة", "is_admin": False,
+             "plan": "free", "exp": None, "has_pw": False,
+             "created_at": _dt.datetime.now() - _dt.timedelta(hours=2)}
+        self.assertEqual(_w.TRIAL_DAYS, 7)
+        locked, left = _w.trial_state(u)
+        self.assertFalse(locked)
+        self.assertEqual(left, 7)
+        page = _w.dash(dict(u), tok="t")
+        self.assertIn("فاضل لك 7 يوم", page)
+        self.assertNotIn("التجربة المجانية خلصت", page)
+        self.assertIn("كلّم رفيق", page)
+
+    def test_trial_expired_account_is_locked(self):
+        import datetime as _dt
+        import webapp as _w
+        u = {"id": 0, "email": "trial@example.com", "name": "تجربة", "is_admin": False,
+             "plan": "free", "exp": None, "has_pw": False,
+             "created_at": _dt.datetime.now() - _dt.timedelta(days=8)}
+        locked, left = _w.trial_state(u)
+        self.assertTrue(locked)
+        self.assertEqual(left, 0)
+        page = _w.dash(dict(u), tok="t")
+        self.assertIn("التجربة المجانية خلصت", page)
+        self.assertIn(_w.STORE_URL, page)
+        self.assertNotIn("كلّم رفيق", page)
+
+    def test_landing_page_shows_trial_days(self):
+        import webapp as _w
+        page = _w.landing()
+        self.assertIn(str(_w.TRIAL_DAYS) + " أيام كاملة", page)
+        self.assertIn("من غير كارت", page)
+
+    def test_trial_paid_and_owner_never_locked(self):
+        import datetime as _dt
+        import webapp as _w
+        old = _dt.datetime.now() - _dt.timedelta(days=400)
+        paid = {"id": 1, "email": "paid@example.com", "name": "مدفوع", "is_admin": False,
+                "plan": "monthly", "exp": _dt.datetime.now() + _dt.timedelta(days=20),
+                "has_pw": False, "created_at": old}
+        self.assertEqual(_w.trial_state(paid), (False, None))
+        self.assertFalse(_w.trial_locked(paid))
+        owner = {"id": 2, "email": "owner@example.com", "name": "المالك", "is_admin": True,
+                 "plan": "free", "exp": None, "has_pw": False, "created_at": old}
+        self.assertFalse(_w.trial_locked(owner))
+        self.assertEqual(_w.trial_left(_dt.datetime.now()), 7)
+
     def test_bot_cannot_write_main(self):
         import devmode as _dm
         with self.assertRaises(_dm.DevError):

@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import json
+import math
 import hmac
 import binascii
 import time
@@ -37,6 +38,11 @@ PLAN_AR = {"free": "مجاني", "monthly": "شهري", "yearly": "سنوي"}
 PLAN_PRICE = {"monthly": 249, "yearly": 2490}
 PLAN_DAYS = {"monthly": 30, "yearly": 365}
 PLAN_LIMIT = {"free": {"chat": 10, "tools": 1}, "monthly": {"chat": 200, "tools": 100}, "yearly": {"chat": 200, "tools": 100}}
+
+# ===== التجربة المجانية =====
+# مدة التجربة كلها في متغير واحد (بالأيام). تقدر تغيّرها من بيئة السيرفر من غير أي تعديل في الكود.
+TRIAL_DAYS = max(1, int((os.environ.get("TRIAL_DAYS") or "7").strip() or "7"))
+STORE_URL = "https://tolba-store.onrender.com"
 
 # الأصول المسموح بفحصها أمنياً (أصول صاحب البوت فقط)
 OWNER_ASSETS = {"rafeeq-bot.onrender.com", "black-wall.onrender.com", "abdalhamedrida5-hue.github.io"}
@@ -193,6 +199,35 @@ def cookies(h):
     return out
 
 
+def trial_left(created_at):
+    """فاضل كام يوم في التجربة المجانية — المدة كلها في TRIAL_DAYS."""
+    if not created_at:
+        return TRIAL_DAYS
+    end = created_at.timestamp() + TRIAL_DAYS * 86400
+    return max(0, int(math.ceil((end - time.time()) / 86400.0)))
+
+
+def trial_state(u):
+    """(locked, days_left): حساب مجاني عدّى TRIAL_DAYS بيتقفل. المالك والاشتراك المدفوع مش متأثرين."""
+    if not u:
+        return False, TRIAL_DAYS
+    if (u.get("plan") or "free") != "free":
+        return False, None
+    left = trial_left(u.get("created_at"))
+    return left <= 0, left
+
+
+def trial_locked(u):
+    """التجربة خلصت؟ المالك مستثنى دايمًا."""
+    if is_admin(u):
+        return False
+    return trial_state(u)[0]
+
+
+def trial_message():
+    return ("التجربة المجانية (" + str(TRIAL_DAYS) + " أيام) خلصت. عشان تكمل مع رفيق اشترك من صفحة المتجر: " + STORE_URL)
+
+
 def current_user(h):
     ck = cookies(h)
     sess = read_session(ck.get(COOKIE))
@@ -200,7 +235,7 @@ def current_user(h):
         return None
     uid, ver = sess
     try:
-        r = q1("SELECT id,email,name,picture,is_admin,status,plan,plan_expires_at,session_ver,password_hash FROM users WHERE id=%s", (uid,))
+        r = q1("SELECT id,email,name,picture,is_admin,status,plan,plan_expires_at,session_ver,password_hash,created_at FROM users WHERE id=%s", (uid,))
     except Exception:
         return None
     if not r:
@@ -208,7 +243,7 @@ def current_user(h):
     if int(r[8] or 0) != ver:
         return None
     u = {"id": r[0], "email": r[1], "name": r[2], "picture": r[3], "is_admin": bool(r[4]),
-         "status": r[5], "plan": r[6], "exp": r[7], "has_pw": bool(r[9])}
+         "status": r[5], "plan": r[6], "exp": r[7], "has_pw": bool(r[9]), "created_at": r[10]}
     if u["status"] != "active":
         return None
     if u["plan"] in ("monthly", "yearly") and u["exp"] and u["exp"].timestamp() < time.time():
@@ -401,7 +436,7 @@ def landing(user=None, tok=None):
   <span class="badge">بيشتغل من المتصفح · من غير تليجرام</span>
   <h1>رفيق: مساعدك في حماية موقعك وشغلك التقني</h1>
   <p class="muted">اسأل بالعربي، خد إجابة عملية قصيرة، وملفات جاهزة. دخول بحساب Google أو بالإيميل والباسورد.</p>
-  <p class="muted" style="margin-top:6px">التجربة المجانية: 10 رسائل وملف واحد في اليوم — من غير كارت.</p>
+  <p class="muted" style="margin-top:6px">التجربة المجانية: <b>""" + str(TRIAL_DAYS) + """ أيام كاملة</b> من يوم التسجيل + 10 رسائل وملف واحد في اليوم — من غير كارت ومن غير أي دفع.</p>
   __SIGNIN__
 </div>
 
@@ -707,6 +742,58 @@ def make_file(tool, form):
         return fn, mime, data
     raise ValueError("أداة غير معروفة")
 
+def locked_workarea():
+    """بديل الشات والأدوات بعد ما التجربة تخلص — رسالة واضحة ولينك المتجر."""
+    return """
+<div class="card" style="border-color:#9e6a03;background:#2d2100">
+  <h2>التجربة المجانية خلصت</h2>
+  <p>""" + trial_message() + """</p>
+  <p style="margin:12px 0"><a class="btn blue" href="''' + STORE_URL + '''" target="_blank" rel="noopener">اشترك من المتجر</a></p>
+  <p class="muted">بعد ما تشتري الكود، فعّله من خانة «تفعيل كود» فوق — والوصول بيرجع على طول.</p>
+</div>
+"""
+
+
+def workarea_html(user):
+    """شات رفيق + أدوات الملفات — بيتشالوا لما التجربة تخلص."""
+    return """
+<div class="card">
+  <h2>كلّم رفيق</h2>
+  <div class="chat" id="chat"><div class="msg bot">أهلاً """ + html.escape((user["name"] or "").split(" ")[0]) + """. اسألني في أمان موقعك، الموبايل، التصميم ثلاثي الأبعاد، الأوتوكاد، أو المحاسبة.</div></div>
+  <form id="f" class="row" style="flex-wrap:nowrap">
+    <input id="m" placeholder="اكتب سؤالك…" autocomplete="off">
+    <button class="btn" id="send">إرسال</button>
+  </form>
+  <p class="muted" id="st"></p>
+</div>
+
+<div class="card">
+  <h2>أدوات بملفات</h2>
+  __TOOLS__
+</div>
+
+<script>
+const csrf = "__CSRF__";
+const chat = document.getElementById('chat');
+function add(cls, text){const d=document.createElement('div');d.className='msg '+cls;d.textContent=text;chat.appendChild(d);chat.scrollTop=chat.scrollHeight;return d;}
+document.getElementById('f').addEventListener('submit', async (e)=>{
+  e.preventDefault();
+  const inp=document.getElementById('m'); const t=inp.value.trim(); if(!t) return;
+  inp.value=''; add('me',t);
+  const wait=add('bot','…');
+  document.getElementById('send').disabled=true;
+  try{
+    const r=await fetch('/app/chat',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF':csrf},body:JSON.stringify({message:t})});
+    const d=await r.json();
+    wait.textContent=d.reply||d.error||'مش عارف أرد دلوقتي.';
+  }catch(err){ wait.textContent='الشبكة وقعت. جرب تاني.'; }
+  document.getElementById('send').disabled=false;
+  chat.scrollTop=chat.scrollHeight;
+});
+</script>
+"""
+
+
 def dash(user, msg="", err="", tok=None):
     today = usage_today(user["id"])
     lim = PLAN_LIMIT.get(user["plan"], PLAN_LIMIT["free"])
@@ -765,55 +852,32 @@ __PLANBOX__
 </div>
 
 __PWCARD__
-<div class="card">
-  <h2>كلّم رفيق</h2>
-  <div class="chat" id="chat"><div class="msg bot">أهلاً """ + html.escape((user["name"] or "").split(" ")[0]) + """. اسألني في أمان موقعك، الموبايل، التصميم ثلاثي الأبعاد، الأوتوكاد، أو المحاسبة.</div></div>
-  <form id="f" class="row" style="flex-wrap:nowrap">
-    <input id="m" placeholder="اكتب سؤالك…" autocomplete="off">
-    <button class="btn" id="send">إرسال</button>
-  </form>
-  <p class="muted" id="st"></p>
-</div>
-
-<div class="card">
-  <h2>أدوات بملفات</h2>
-  __TOOLS__
-</div>
-
-<script>
-const csrf = "__CSRF__";
-const chat = document.getElementById('chat');
-function add(cls, text){const d=document.createElement('div');d.className='msg '+cls;d.textContent=text;chat.appendChild(d);chat.scrollTop=chat.scrollHeight;return d;}
-document.getElementById('f').addEventListener('submit', async (e)=>{
-  e.preventDefault();
-  const inp=document.getElementById('m'); const t=inp.value.trim(); if(!t) return;
-  inp.value=''; add('me',t);
-  const wait=add('bot','…');
-  document.getElementById('send').disabled=true;
-  try{
-    const r=await fetch('/app/chat',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF':csrf},body:JSON.stringify({message:t})});
-    const d=await r.json();
-    wait.textContent=d.reply||d.error||'مش عارف أرد دلوقتي.';
-  }catch(err){ wait.textContent='الشبكة وقعت. جرب تاني.'; }
-  document.getElementById('send').disabled=false;
-  chat.scrollTop=chat.scrollHeight;
-});
-</script>
+__WORKAREA__
 """
-    if user["plan"] == "free":
+    locked, days_left = trial_state(user)
+    is_locked = trial_locked(user)
+    if is_locked:
+        planbox = ""
+    elif user["plan"] == "free":
         planbox = ('<div class="card" style="border-color:#1f6feb;background:#0d1b2a">'
-                   '<h3>انت على الخطة المجانية</h3>'
-                   '<p class="muted" style="margin:6px 0">بتاخد 10 رسائل وملف واحد في اليوم، عشان تجرب قبل ما تدفع.</p>'
-                   '<p style="margin:6px 0">عايز أكتر؟ كود التفعيل من المحل: '
+                   '<h3>التجربة المجانية شغالة — فاضل لك ' + str(days_left) + ' يوم</h3>'
+                   '<p class="muted" style="margin:6px 0">عندك ' + str(TRIAL_DAYS) + ' أيام تجربة من يوم التسجيل، '
+                   'من غير كارت ومن غير أي دفع. فاضل لك <b>' + str(days_left) + ' يوم</b>.</p>'
+                   '<p class="muted" style="margin:6px 0">وبتاخد كمان 10 رسائل وملف واحد في اليوم.</p>'
+                   '<p style="margin:6px 0">عايز تكمل بعد التجربة؟ كود التفعيل من المحل: '
                    '<b>249 ج.م شهرياً</b> أو <b>2,490 ج.م سنوياً</b> — بيفتح 200 رسالة و100 ملف في اليوم.</p>'
-                   '<p class="muted" style="margin:6px 0">حط الكود في خانة «تفعيل كود» تحت على طول.</p></div>')
+                   '<p class="muted" style="margin:6px 0">حط الكود في خانة «تفعيل كود» فوق على طول.</p></div>')
     else:
         planbox = ('<div class="card" style="border-color:#238636;background:#0f2417">'
                    '<h3>اشتراكك شغال</h3><p class="muted" style="margin:6px 0">خطة ' + html.escape(plan_ar) +
                    ' لحد ' + html.escape(exp) + ' — 200 رسالة و100 ملف في اليوم.</p></div>')
     body = body.replace("__PLANBOX__", planbox)
     body = body.replace("__PWCARD__", pwcard)
-    body = body.replace("__TOOLS__", tools_card(user, tok or csrf_token()))
+    if is_locked:
+        body = body.replace("__WORKAREA__", locked_workarea())
+    else:
+        body = body.replace("__WORKAREA__", workarea_html(user))
+        body = body.replace("__TOOLS__", tools_card(user, tok or csrf_token()))
     return page("لوحتي", body, user).replace("__CSRF__", tok or csrf_token())
 
 
@@ -1448,6 +1512,11 @@ def _handle(h, method, path, raw):
             _respond(h, 200, dash(u, err="الجلسة قديمة، اعمل تحديث للصفحة وحاول تاني.", tok=tok_now),
                      set_cookies=[_cookie(CSRF, tok_now, 86400, http_only=False)])
             return True
+        if trial_locked(u):
+            log_event(u["id"], "trial_locked", "file")
+            _respond(h, 200, dash(u, err=trial_message(), tok=tok_now),
+                     set_cookies=[_cookie(CSRF, tok_now, 86400, http_only=False)])
+            return True
         lim = PLAN_LIMIT.get(u["plan"], PLAN_LIMIT["free"])["tools"]
         if _tools_today(u["id"]) >= lim:
             _respond(h, 200, dash(u, err="وصلت حد الملفات النهارده (" + str(lim) + "). بكرة يرجع، أو فعّل كود اشتراك.", tok=tok_now),
@@ -1484,6 +1553,11 @@ def _handle(h, method, path, raw):
         text = (js.get("message") or form.get("message") or "").strip()[:2000]
         if not text:
             _respond(h, 400, json.dumps({"error": "مفيش رسالة"}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        if trial_locked(u):
+            log_event(u["id"], "trial_locked", "chat")
+            _respond(h, 200, json.dumps({"reply": trial_message(), "locked": True}, ensure_ascii=False),
+                     "application/json; charset=utf-8")
             return True
         if not owner_only(u) and _code_request(text):
             audit_denied(u["email"], "chat_code_request", text[:80])
