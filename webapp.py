@@ -23,6 +23,8 @@ CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
 SECRET = os.environ.get("SESSION_SECRET", "").strip()
 DBURL = (os.environ.get("DATABASE_URL") or os.environ.get("NEON_DATABASE_URL") or "").strip()
 OWNERS = {e.strip().lower() for e in os.environ.get("OWNER_EMAILS", "").split(",") if e.strip()}
+# اسم المالك الظاهر في الواجهة وفي سياق الشات — إعداد واحد بس (env OWNER_DISPLAY_NAME) والافتراضي بالهجاء اللي كتبه صاحبه.
+OWNER_DISPLAY_NAME = (os.environ.get("OWNER_DISPLAY_NAME") or "Abdalhmed Rida").strip()
 try:
     import guard
 except Exception:
@@ -409,7 +411,7 @@ a{color:#58a6ff;text-decoration:none}a:hover{text-decoration:underline}
 .wrap{max-width:920px;margin:0 auto;padding:14px}
 @media(max-width:560px){.wrap{padding:10px}header.top{padding:8px 10px;gap:6px}.who{display:none!important}.btn{padding:9px 13px;font-size:14px}.chat{height:240px}.price{font-size:26px}h1{font-size:22px}th,td{padding:6px 4px;font-size:13px}table{display:block;overflow-x:auto;white-space:nowrap}}
 header.top{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 14px;border-bottom:1px solid #1f2937;position:sticky;top:0;background:#0b0f14ee;backdrop-filter:blur(6px);z-index:9}
-.logo{font-weight:700;font-size:20px;display:inline-flex;align-items:center;gap:8px;line-height:1}.logo span{color:#58a6ff}.logo .mark{flex:none;display:block}.hero{display:flex;flex-direction:column;align-items:center;gap:10px;margin:0 0 6px}.hero .robot{display:block;filter:drop-shadow(0 6px 18px rgba(31,111,235,.35))}.lockup{display:inline-flex;align-items:center;gap:10px}.lockup .word{font-weight:800;font-size:30px}.lockup .word i{color:#58a6ff;font-style:normal}@media(max-width:560px){.lockup .word{font-size:26px}.hero .robot{width:88px;height:88px}}
+.logo{font-weight:700;font-size:20px;display:inline-flex;align-items:center;gap:8px;line-height:1}.logo span{color:#58a6ff}.logo .mark{flex:none;display:block}.hero{display:flex;flex-direction:column;align-items:center;gap:10px;margin:0 0 6px}.hero .robot{display:block;filter:drop-shadow(0 6px 18px rgba(31,111,235,.35))}.lockup{display:inline-flex;align-items:center;gap:10px}.lockup .word{font-weight:800;font-size:30px}.lockup .word i{color:#58a6ff;font-style:normal}.owner-line{color:#8b949e;font-size:13px;margin:2px 0 8px;letter-spacing:.2px}@media(max-width:560px){.lockup .word{font-size:26px}.hero .robot{width:88px;height:88px}}
 .spacer{flex:1}
 .btn{display:inline-block;background:#238636;color:#fff;border:0;border-radius:10px;padding:11px 18px;font-size:15px;cursor:pointer;font-family:inherit}
 .btn.alt{background:#21262d;border:1px solid #30363d;color:#e6edf3}
@@ -457,7 +459,7 @@ def page(title, body, user=None, extra_head=""):
         ('<a class="btn alt" href="/admin">الإدارة</a>' if (user and is_admin(user)) else "") +
         ('<a class="btn alt" href="/" onclick="fetch(\'/logout\',{method:\'POST\'}).then(()=>location.href=\'/\');return false;">خروج</a>' if user else "") +
         "</header><div class=\"wrap\">" + body + "</div>"
-        "<footer>رفيق · مساعد رقمي للأعمال · <a href=\"/privacy\">الخصوصية</a> · <a href=\"/terms\">الشروط</a></footer>"
+        "<footer>رفيق · مساعد رقمي للأعمال · من تطوير " + OWNER_DISPLAY_NAME + " · <a href=\"/privacy\">الخصوصية</a> · <a href=\"/terms\">الشروط</a></footer>"
         "</body></html>"
     )
 
@@ -466,6 +468,7 @@ def landing(user=None, tok=None):
     body = """
 <div class="card" style="text-align:center;padding:26px 16px">
   <div class="hero">__HERO__</div>
+  <p class="owner-line">__OWNER__</p>
   <h1>رفيق: مساعدك في حماية موقعك وشغلك التقني</h1>
   <p class="muted">اسأل بالعربي، خد إجابة عملية قصيرة، وملفات جاهزة. دخول بحساب Google أو بالإيميل والباسورد.</p>
   <p class="muted" style="margin-top:6px">التجربة المجانية: <b>""" + str(TRIAL_DAYS) + """ أيام كاملة</b> من يوم التسجيل + 10 رسائل وملف واحد في اليوم — من غير كارت ومن غير أي دفع.</p>
@@ -513,6 +516,7 @@ window.addEventListener('load',function(){
         signin = ('<div id="g_id" style="display:flex;justify-content:center;margin:14px 0"></div>'
                   '<p class="muted" id="hint">اختار حساب Google بتاعك وهتدخل على طول.</p>')
     body = body.replace("__SIGNIN__", signin)
+    body = body.replace("__OWNER__", OWNER_DISPLAY_NAME + " — المالك")
     body = body.replace("__HERO__", ROBOT_FIGURE + '<div class="lockup">' + LOGO_MARK
                                   + '<span class="word">رفيق<i>.</i></span></div>')
     if PW_AUTH and not user:
@@ -1223,11 +1227,11 @@ CUSTOMER_SYSTEM = (
 
 
 OWNER_SYSTEM = (
-    "انت «رفيق»، المساعد الرقمي بتاع عبد الحميد ريدا. "
-    "المتحدث دلوقتي هو عبد الحميد، المالك الوحيد لرفيق وصاحب النشاط كله. اتعامل معاه على الأساس ده في كل رد. "
+    "انت «رفيق»، المساعد الرقمي بتاع " + OWNER_DISPLAY_NAME + ". "
+    "المتحدث دلوقتي هو " + OWNER_DISPLAY_NAME + "، المالك الوحيد لرفيق وصاحب النشاط كله. اتعامل معاه على الأساس ده في كل رد. "
     "الأسلوب: مصري محترم ومباشر، ٢-٤ أسطر، من غير هزار ومن غير مقدمات. "
     "ممنوع تناديه «زبون» أو «يا صديقي» أو أي لقب تحبه للعملاء، وممنوع تشكره على السؤال أو تقول «منور». "
-    "لو سأل «انت عارف انا مين» أو «أنا مين» أو أي سؤال عن نفسه: قول له صريح إنه عبد الحميد، المالك الوحيد لرفيق، وإنك شغال ليه هو. "
+    "لو سأل «انت عارف انا مين» أو «أنا مين» أو أي سؤال عن نفسه: قول له صريح إنه " + OWNER_DISPLAY_NAME + "، المالك الوحيد لرفيق، وإنك شغال ليه هو. "
     "بما إنه المالك تقدر تتكلم معاه في كود رفيق وصلاحياته وخطته وخطط التطوير، لأنه صاحب النظام. "
     "بس أي أمر حسّاس (تعديل كود، نشر، صلاحيات، فحص موقع) بيتنفذ من مسار الأوامر المنفصل اللي بيسجّل كل أمر — ناقشه معاه عادي، والتنفيذ مش من الشات. "
     "ماتكشفش أي مفتاح أو سر أو تفاصيل حسابات عملاء تانيين. "

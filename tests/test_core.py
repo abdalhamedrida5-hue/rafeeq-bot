@@ -110,6 +110,18 @@ class Brains(unittest.TestCase):
         self.assertIn("انت مش المالك ومش بتدي صلاحيات", bot)
         self.assertIn("الحاجة دي لصاحب النشاط بس", bot)
 
+    def test_owner_display_name_single_source(self):
+        import webapp as _w
+        self.assertEqual(_w.OWNER_DISPLAY_NAME, "Abdalhmed Rida")
+        web = _read("webapp.py", os.path.join("web", "webapp.py"))
+        self.assertEqual(web.count("Abdalhmed Rida"), 1)  # مصدر واحد بس
+        self.assertNotIn("Abdalhamed Rida", web)
+        self.assertIn(_w.OWNER_DISPLAY_NAME, _w.OWNER_SYSTEM)
+        page = _w.landing()
+        self.assertIn(_w.OWNER_DISPLAY_NAME, page)
+        self.assertIn("المالك", page)
+        self.assertIn(_w.OWNER_DISPLAY_NAME, _w.page("تجربة", "x"))  # الفوتر في كل الصفحات
+
     def test_chat_context_knows_the_owner(self):
         import webapp as _w
         owner = {"id": 1, "email": "owner-test@example.com", "name": "عبد الحميد", "is_admin": True,
@@ -118,7 +130,7 @@ class Brains(unittest.TestCase):
                 "plan": "free", "exp": None, "has_pw": False}
         o = _w.chat_system(owner)
         c = _w.chat_system(cust)
-        self.assertIn("عبد الحميد", o)
+        self.assertIn(_w.OWNER_DISPLAY_NAME, o)
         self.assertIn("المالك الوحيد", o)
         self.assertNotIn("زبون", o.split("ممنوع")[0])  # مفيش نداء «زبون» في سياق المالك
         self.assertNotIn("المالك الوحيد", c)
