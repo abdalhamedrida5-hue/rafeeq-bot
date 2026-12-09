@@ -986,7 +986,8 @@ async function sendVoice(blob){
         if(ev.t==='audio'){
           if(!gotAudio){ gotAudio=true; firstMs=Math.round(performance.now()-tRelease); if(wait.parentNode) wait.remove(); }
           enqueueAudio('data:'+(ev.mime||'audio/ogg')+';base64,'+ev.audio, ev.dur);
-        } else if(ev.t==='voice_note'){ note=ev.text||''; }
+        } else if(ev.t==='state'){ vst.textContent = ev.text||''; }
+        else if(ev.t==='voice_note'){ note=ev.text||''; }
         else if(ev.t==='reply'||ev.t==='error'){ errText=ev.voice_error||ev.reply||ev.error||''; }
       }
     }
@@ -1452,10 +1453,16 @@ def voice_name(gender):
     return VOICE_EDGE.get((gender or "").strip().lower(), VOICE_EDGE["female"])
 
 
+VOICE_STT_BUDGET = 20
+
+
 def speech_to_text(audio, mime="audio/webm"):
-    """تفريغ الرسالة الصوتية بمفتاح Gemini الموجود أصلاً (نفس مسار بوت تليجرام)."""
+    """تفريغ الرسالة الصوتية بمفتاح Gemini الموجود أصلاً، بمهلة كلية عشان الطلب ما يعلّقش."""
     import bot as _b
-    return (_b.stt(audio, mime) or "").strip()
+    try:
+        return (_b.stt(audio, mime, deadline=VOICE_STT_BUDGET) or "").strip()
+    except TypeError:
+        return (_b.stt(audio, mime) or "").strip()
 
 
 _EMOJI_RE = re.compile("[" "\U0001F300-\U0001FAFF\U00002600-\U000027BF\U0001F1E6-\U0001F1FF" "]+")
@@ -1720,19 +1727,20 @@ def voice_stream(h, u, js, gender):
                  "application/json; charset=utf-8")
         return True
     t0 = time.time()
+    _nd_start(h)
+    _nd(h, {"t": "state", "text": "بسمعك…"})
     try:
         text = speech_to_text(audio, mime)
     except Exception as e:
         print("voice stt error", type(e).__name__, str(e)[:160], flush=True)
         text = ""
     if not text or "غير واضح" in text:
-        _respond(h, 200, json.dumps({"reply": "الكلام مش واضح. جرب تسجل تاني."}, ensure_ascii=False),
-                 "application/json; charset=utf-8")
+        _nd(h, {"t": "error", "voice_error": "مش سامع التسجيل كويس. جرب تسجل تاني أو اكتب سؤالك."})
+        _nd(h, {"t": "done", "ms": {"stt": int((time.time() - t0) * 1000)}})
         return True
     text = text[:2000]
     stt_ms = int((time.time() - t0) * 1000)
     gate = voice_gate(u, text)
-    _nd_start(h)
     _nd(h, {"t": "transcript", "text": text, "ms": stt_ms})
     if gate:
         _nd(h, {"t": "reply", "reply": gate.get("reply", "")})
