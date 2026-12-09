@@ -1719,7 +1719,8 @@ def _handle(h, method, path, raw):
             _respond(h, 200, dash(u, tok=tok), set_cookies=[_cookie(CSRF, tok, 86400, http_only=False)])
             return True
         tok = csrf_token()
-        _respond(h, 200, chat_page(u).replace("__CSRF__", tok), set_cookies=[_cookie(CSRF, tok, 86400, http_only=False)])
+        _respond(h, 200, chat_page(u).replace("__CSRF__", tok).replace("__VOICE__", voice_gender(u)),
+                 set_cookies=[_cookie(CSRF, tok, 86400, http_only=False)])
         return True
 
     if method == "POST" and path == "/app/redeem":
