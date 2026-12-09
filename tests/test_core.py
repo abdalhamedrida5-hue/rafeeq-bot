@@ -161,6 +161,7 @@ class Brains(unittest.TestCase):
         self.assertIn("rec.onstop = async ()", ui)
         self.assertIn("await sendVoice(", ui)
         self.assertIn("enqueueAudio(", ui)   # صوت من غير نص، بيتكلم أول جزء بدري
+        self.assertIn("buf.indexOf('\\n')", ui)   # مفيش سطر مكسور جوه الـJS
         self.assertIn("vbub", ui)
         self.assertIn("say(wait, d.reply||d.error", ui)
         web = _read("webapp.py", os.path.join("web", "webapp.py"))
