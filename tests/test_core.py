@@ -194,6 +194,12 @@ class Brains(unittest.TestCase):
         self.assertLessEqual(len(c3), 80)
         self.assertEqual(len(c3) + len(rest3), len(long))
 
+    def test_ogg_seconds_reads_last_granule(self):
+        import webapp as _w
+        page = b"OggS" + b"\x00\x00" + (96000).to_bytes(8, "little") + b"\x00" * 20
+        self.assertEqual(_w.ogg_seconds(page), 2.0)
+        self.assertEqual(_w.ogg_seconds(b"junk"), 0)
+
     def test_voice_stream_route_and_client_wired(self):
         import webapp as _w
         src = open(_w.__file__, encoding="utf-8").read()
@@ -204,6 +210,7 @@ class Brains(unittest.TestCase):
         self.assertIn("streamGenerateContent?alt=sse", src)
         self.assertIn("أول صوت بعد", src)
         self.assertIn("d.audioEl=a", src)
+        self.assertIn("enqueueAudio(src, dur)", src)
 
     def test_gemini_achird_is_the_primary_voice(self):
         import webapp as _w
