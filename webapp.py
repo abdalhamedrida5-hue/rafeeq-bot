@@ -1450,21 +1450,47 @@ def text_to_speech(text, gender="female"):
     return _edge_mp3(said, voice_name(gender))
 
 
+def tts_gemini(text, gender):
+    """صوت احتياطي من Gemini بنفس المفتاح الموجود: Achird للراجل وKore للست."""
+    import bot as _b
+    voice = "Achird" if (gender or "") == "male" else "Kore"
+    pcm, _model = _b.tts_pcm(text, voice)
+    ogg = _b.wav_to_ogg(_b.pcm_wav(pcm))
+    if ogg:
+        return ogg, "audio/ogg", "gemini:" + voice
+    return b"", "", ""
+
+
 def speak_with_fallback(text, gender):
-    """صوت الرد: الصوت المطلوب مرتين، وبعدين سلمى تلقائيًا. مستخدم مش هياخد نص غير لو الاتنين فشلوا."""
-    order = [gender] if gender not in ("male", "female") else ([gender] if gender == "female" else [gender, "female"])
+    """صوت الرد: الصوت المطلوب (edge)، وبعده Gemini بنفس نوع الصوت، وبعده سلمى — ومش بيرجع نص غير لو كله فشل."""
+    said = for_voice(text)
+    if not said:
+        return b"", "", "", gender, ["empty"]
+    order = [gender] if gender in ("male", "female") else ["female"]
+    if "female" not in order:
+        order.append("female")
     tries = []
     for g in order:
-        attempts = 2 if g == gender else 1
+        attempts = 1 if g == "male" else 2      # شاكر بطيء عند الخدمة، محاولة واحدة بمهلة أطول
+        tmo = 20 if g == "male" else 12
         for i in range(attempts):
             try:
-                mp3 = text_to_speech(text, g)
+                mp3 = _edge_mp3(said, voice_name(g), timeout=tmo)
                 if mp3:
-                    return mp3, voice_name(g), g, tries
+                    return mp3, "audio/mpeg", voice_name(g), g, tries
+                tries.append("edge:" + g + "#" + str(i + 1) + ":empty")
             except Exception as e:
-                tries.append(g + "#" + str(i + 1) + ":" + type(e).__name__)
+                tries.append("edge:" + g + "#" + str(i + 1) + ":" + type(e).__name__)
                 print("tts fail", g, i + 1, type(e).__name__, str(e)[:140], flush=True)
-    return b"", "", gender, tries
+        try:
+            data, mime, label = tts_gemini(said, g)
+            if data:
+                return data, mime, label, g, tries
+            tries.append("gemini:" + g + ":empty")
+        except Exception as e:
+            tries.append("gemini:" + g + ":" + type(e).__name__)
+            print("tts gemini fail", g, type(e).__name__, str(e)[:140], flush=True)
+    return b"", "", "", gender, tries
 
 
 def chat_answer(u, text, mode="text"):
@@ -1922,10 +1948,10 @@ def _handle(h, method, path, raw):
         out = chat_answer(u, text, mode="voice")
         out["transcript"] = text
         if not out.get("locked"):
-            mp3, used_voice, used_gender, tries = speak_with_fallback(out.get("reply", ""), gender)
-            if mp3:
-                out["audio"] = base64.b64encode(mp3).decode()
-                out["mime"] = "audio/mpeg"
+            data, mime, used_voice, used_gender, tries = speak_with_fallback(out.get("reply", ""), gender)
+            if data:
+                out["audio"] = base64.b64encode(data).decode()
+                out["mime"] = mime or "audio/mpeg"
                 out["voice"] = used_voice
                 if used_gender != gender:
                     out["voice_note"] = "الصوت اللي اخترته مش راضي يشتغل دلوقتي، فرديت بصوت " + (
