@@ -853,7 +853,7 @@ body{background:#0b0f14;color:#e6edf3;font-family:system-ui,-apple-system,'Segoe
 </div>
 <div class="vpick">صوت الرد: <select id="vg"><option value="female">سلمى</option><option value="male">شاكر</option></select><span id="vst"></span></div>
 <script>
-const csrf = (document.cookie.split('; ').find(c=>c.indexOf('CSRF=')===0)||'').split('=')[1] || '';
+const csrf = "__CSRF__";
 const chat = document.getElementById('chat');
 const vst = document.getElementById('vst');
 const mic = document.getElementById('mic');
@@ -1719,7 +1719,7 @@ def _handle(h, method, path, raw):
             _respond(h, 200, dash(u, tok=tok), set_cookies=[_cookie(CSRF, tok, 86400, http_only=False)])
             return True
         tok = csrf_token()
-        _respond(h, 200, chat_page(u), set_cookies=[_cookie(CSRF, tok, 86400, http_only=False)])
+        _respond(h, 200, chat_page(u).replace("__CSRF__", tok), set_cookies=[_cookie(CSRF, tok, 86400, http_only=False)])
         return True
 
     if method == "POST" and path == "/app/redeem":
