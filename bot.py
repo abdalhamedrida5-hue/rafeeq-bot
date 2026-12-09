@@ -2146,7 +2146,7 @@ def wav_pcm(wav_bytes):
     with wave.open(io.BytesIO(wav_bytes), "rb") as w:
         return w.readframes(w.getnframes())
 
-def wav_to_ogg(wav_bytes):
+def wav_to_ogg(wav_bytes, fade=False):
     ff = shutil.which("ffmpeg")
     if not ff:
         return None
@@ -2156,8 +2156,13 @@ def wav_to_ogg(wav_bytes):
     try:
         with open(tmp_in, "wb") as f:
             f.write(wav_bytes)
-        subprocess.run([ff, "-y", "-loglevel", "error", "-i", tmp_in, "-c:a", "libopus", "-b:a", "32k",
-                        "-ar", "48000", "-ac", "1", tmp_out], check=True, timeout=60)
+        args = [ff, "-y", "-loglevel", "error", "-i", tmp_in, "-c:a", "libopus", "-b:a", "32k",
+                "-ar", "48000", "-ac", "1"]
+        if fade:
+            args += ["-af", ("afade=t=in:st=0:d=0.02,areverse,afade=t=in:st=0:d=0.08,areverse,"
+                    "apad=pad_dur=0.06")]
+        args.append(tmp_out)
+        subprocess.run(args, check=True, timeout=60)
         with open(tmp_out, "rb") as f:
             return f.read()
     finally:
