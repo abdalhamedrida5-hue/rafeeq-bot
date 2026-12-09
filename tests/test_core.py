@@ -126,7 +126,7 @@ class Brains(unittest.TestCase):
         self.assertIn('path == "/app/voice"', web)
         self.assertIn("VOICE_MAX_BYTES", web)
         self.assertIn("speech_to_text(audio", web)
-        self.assertIn("text_to_speech(out.get", web)
+        self.assertIn("speak_with_fallback(out.get", web)
         # الشات الصوتي بيمر على نفس مسار الرد (نفس الحدود ونفس حارس الأوامر)
         self.assertEqual(web.count("out = chat_answer(u, text"), 2)  # نص + صوت
 
@@ -160,8 +160,8 @@ class Brains(unittest.TestCase):
         self.assertIn("stopRec", ui)
         self.assertIn("rec.onstop = async ()", ui)
         self.assertIn("await sendVoice(", ui)
-        self.assertIn("if(d.audio){ wait.textContent=''", ui)   # صوت من غير نص
-        self.assertIn("bubbleAudio(wait", ui)
+        self.assertIn("if(d.audio){ voiceBubble(", ui)   # صوت من غير نص
+        self.assertIn("vbub", ui)
         self.assertIn("say(wait, d.reply||d.error", ui)
         web = _read("webapp.py", os.path.join("web", "webapp.py"))
         self.assertIn('path == "/app/chat":', web)
@@ -178,6 +178,58 @@ class Brains(unittest.TestCase):
             self.assertIn("العامية المصرية", _w.chat_system(u, "voice"))
             self.assertIn("هيتحول لصوت", _w.chat_system(u, "voice"))
         self.assertNotIn("هيتحول لصوت", _w.chat_system(owner))
+
+    def test_voice_falls_back_to_salma(self):
+        import webapp as _w
+        calls = []
+
+        def fake(text, gender="female"):
+            calls.append(gender)
+            if gender == "male":
+                raise RuntimeError("edge down")
+            return b"MP3"
+
+        old = _w.text_to_speech
+        _w.text_to_speech = fake
+        try:
+            mp3, voice, gender, tries = _w.speak_with_fallback("أهلاً", "male")
+        finally:
+            _w.text_to_speech = old
+        self.assertEqual(mp3, b"MP3")
+        self.assertEqual(voice, "ar-EG-SalmaNeural")
+        self.assertEqual(gender, "female")
+        self.assertEqual(calls, ["male", "male", "female"])
+        self.assertTrue(tries)
+
+    def test_voice_all_fail_returns_no_audio(self):
+        import webapp as _w
+
+        def boom(text, gender="female"):
+            raise RuntimeError("down")
+
+        old = _w.text_to_speech
+        _w.text_to_speech = boom
+        try:
+            mp3, voice, gender, tries = _w.speak_with_fallback("أهلاً", "female")
+        finally:
+            _w.text_to_speech = old
+        self.assertEqual(mp3, b"")
+        self.assertEqual(voice, "")
+        self.assertEqual(len(tries), 2)
+
+    def test_chat_ui_hold_to_send_and_purple_bubble(self):
+        import webapp as _w
+        owner = {"id": 1, "email": "o@example.com", "name": "Abdalhmed Rida", "is_admin": True,
+                 "plan": "free", "exp": None, "has_pw": False}
+        ui = _w.chat_page(owner)
+        self.assertIn("pointerdown", ui)
+        self.assertIn("pointerup", ui)
+        self.assertIn("setPointerCapture", ui)
+        self.assertIn(".vbub", ui)
+        self.assertIn("#4c2fb0", ui)
+        self.assertIn("voiceBubble", ui)
+        self.assertIn("<svg", ui)
+        self.assertNotIn("\U0001F3A4", ui)
 
     def test_for_voice_strips_markup(self):
         import webapp as _w
