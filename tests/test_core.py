@@ -123,6 +123,20 @@ class Brains(unittest.TestCase):
         self.assertFalse(gate("إزاي أصلح شاشة الموبايل المكسورة"))
         self.assertIn("الحاجة دي لصاحب النشاط بس", web)
 
+    def test_bot_cannot_write_main(self):
+        import devmode as _dm
+        with self.assertRaises(_dm.DevError):
+            _dm.publish({}, None)
+        with self.assertRaises(_dm.DevError):
+            _dm.rollback(None, "backup-x")
+        self.assertFalse(hasattr(_dm, "move_branch") or hasattr(_dm.GitHub if hasattr(_dm, "GitHub") else object, "move_branch"))
+        bot = _read("bot.py", "bot_new.py")
+        self.assertNotIn("deploy_hook(", bot)
+        self.assertNotIn("devmode.publish(", bot)
+        self.assertNotIn("devmode.rollback(", bot)
+        self.assertIn("devmode.submit_pr(", bot)
+        self.assertIn("devmode.open_revert_pr(", bot)
+
     def test_owner_gate_present_in_sources(self):
         bot = _read("bot.py", "bot_new.py")
         web = _read("webapp.py", os.path.join("web", "webapp.py"))

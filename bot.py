@@ -429,20 +429,6 @@ def rem_loop():
             print("rem loop error", type(e).__name__, flush=True)
         time.sleep(30)
 
-def deploy_hook():
-    """Ask Render to rebuild the service after the bot publishes to main."""
-    url = (os.environ.get("RENDER_DEPLOY_HOOK") or "").strip()
-    if not url:
-        return False
-    try:
-        req = urllib.request.Request(url, data=b"", method="POST")
-        with urllib.request.urlopen(req, timeout=20) as r:
-            print("deploy hook", r.status, flush=True)
-        return True
-    except Exception as e:
-        print("deploy hook error", type(e).__name__, flush=True)
-        return False
-
 def is_approved(c):
     return (c.get("status") or "approved") == "approved"
 
@@ -2918,38 +2904,6 @@ def dev_audit(action, target, detail=None):
         print("dev audit failed", type(e).__name__, flush=True)
 
 
-def dev_health(commit):
-    try:
-        with urllib.request.urlopen(PUBLIC_URL.rstrip("/") + "/health", timeout=12) as r:
-            data = json.loads(r.read().decode("utf-8", "replace"))
-        return bool(data.get("ok")) and str(data.get("commit") or "").startswith(commit), str(data.get("commit") or "")
-    except Exception:
-        return False, ""
-
-
-def dev_watchdog(gh, tag, sha, chat_id):
-    """بعد النشر: لو الموقع مارجعش سليم على نفس الكوميت، بيرجّع main للنسخة الاحتياطية لوحده."""
-    cur = ""
-    for i in range(8):
-        time.sleep(30)
-        ok, cur = dev_health(sha)
-        print("dev health", i + 1, ok, cur, flush=True)
-        if ok:
-            dev_audit("health_ok", sha, {"tag": tag, "commit": cur})
-            return
-    try:
-        rep = devmode.rollback(gh, tag)
-        hooked = deploy_hook()
-        dev_audit("auto_rollback", tag, {"bad_commit": cur, "back_to": rep["sha"], "deploy_hook": bool(hooked)})
-        print("dev auto rollback", tag, rep["sha"], flush=True)
-        send(chat_id, "النشر الجديد مارجعش سليم خلال ٤ دقايق، فرجعت لوحدي للنسخة " + tag
-                      + " (" + rep["sha"] + "). الموقع المفروض يرجع شغال خلال دقيقة.")
-    except Exception as e:
-        print("dev auto rollback failed", type(e).__name__, str(e)[:90], flush=True)
-        dev_audit("auto_rollback_failed", tag, {"error": type(e).__name__})
-        send(chat_id, "⚠️ النشر الجديد مارجعش سليم، ومحاولة الرجوع فشلت (" + type(e).__name__ + "). محتاج تدخل.")
-
-
 def dev_guard(chat_id, where):
     if is_owner_chat(chat_id):
         return True
@@ -3006,13 +2960,14 @@ def handle_dev(chat_id, text, ack=True):
             send(chat_id, "محتاج اسم النسخة الاحتياطية: dev rollback backup-YYYYMMDD-HHMMSS")
             return
         try:
-            rep = devmode.rollback(gh, tag)
+            rep = devmode.open_revert_pr(gh, tag)
         except Exception as e:
-            print("dev rollback error", type(e).__name__, str(e)[:90], flush=True)
-            send(chat_id, "الرجوع فشل (" + type(e).__name__ + "). النسخة الحالية زي ما هي.")
+            print("dev revert error", type(e).__name__, str(e)[:90], flush=True)
+            send(chat_id, "فتح طلب الرجوع فشل (" + type(e).__name__ + "). النسخة الحالية زي ما هي.")
             return
-        print("dev rollback", rep["tag"], rep["sha"], flush=True)
-        send(chat_id, "رجعت للنسخة " + rep["tag"] + " ✅ (" + rep["sha"] + ")\nالسيرفر بيعيد التشغيل، استنى دقيقة.")
+        dev_audit("revert_pr", tag, {"pr": rep})
+        send(chat_id, "فتحت طلب رجوع للنسخة " + tag + ":\n" + str(rep.get("url"))
+                      + "\nالدمج بإيدك، وبعدها النشر بيتنفذ من GitHub Actions.")
         return
 
     if dev_pending():
@@ -3064,38 +3019,22 @@ def handle_deploy(chat_id, text):
         print("dev publish refused non-owner", str(chat_id), flush=True)
         return
     try:
-        rep = devmode.publish(pending, gh)
+        pr = devmode.submit_pr(pending, gh)
+    except devmode.DevError as e:
+        print("dev pr error", str(e)[:90], flush=True)
+        send(chat_id, "مقدرتش أفتح طلب الدمج (" + str(e)[:60] + "). مفيش أي حاجة اتغيرت على main.")
+        return
     except Exception as e:
-        print("dev publish error", type(e).__name__, str(e)[:90], flush=True)
-        why = str(e)
-        if "main-moved" in why:
-            send(chat_id, "مش هنشر: الكود على main اتغير بعد ما جهزت التعديل (فيه شغل تاني اتنشر). "
-                          "ده حماية عشان النشر ميرجّعش الموقع لنسخة قديمة. اطلب التعديل تاني وأنا أجهزه من جديد.")
-        else:
-            send(chat_id, "النشر فشل (" + type(e).__name__ + "). النسخة الحالية زي ما هي.")
+        print("dev pr error", type(e).__name__, str(e)[:90], flush=True)
+        send(chat_id, "فتح طلب الدمج فشل (" + type(e).__name__ + "). مفيش أي حاجة اتغيرت على main.")
         return
     dev_bump("deploy")
     dev_clear_pending()
-    if store_ready():
-        try:
-            store_set("rafeeq:dev:lastbackup", rep["tag"])
-        except Exception:
-            pass
-    print("dev published", rep["tag"], rep["sha"], flush=True)
-    dev_audit("publish", pending.get("id"), {"tag": rep["tag"], "sha": rep["sha"],
-                                            "request": pending.get("request"),
-                                            "files": pending.get("files"),
-                                            "tests": pending.get("tests")})
-    hooked = deploy_hook()
-    if hooked:
-        threading.Thread(target=dev_watchdog, args=(gh, rep["tag"], rep["sha"], chat_id), daemon=True).start()
-    else:
-        print("dev no deploy hook, watchdog skipped", flush=True)
-        dev_audit("publish_no_hook", pending.get("id"), {"tag": rep["tag"], "sha": rep["sha"]})
-    send(chat_id, "اتنشر ✅ (" + rep["sha"] + ")\nنسخة احتياطية: " + rep["tag"]
-                  + ("\nالسيرفر بيعيد التشغيل دلوقتي، استنى دقيقة وجرب." if hooked else
-                     "\nالملفات اتحدثت على main، بس إعادة تشغيل السيرفر محتاجة مني — هعملها حالًا.")
-                  + "\nلو حصلت مشكلة: dev rollback")
+    dev_audit("pr_opened", pending.get("id"), {"pr": pr, "request": pending.get("request"),
+                                               "files": pending.get("files"),
+                                               "tests": pending.get("tests")})
+    send(chat_id, "التعديل جاهز كطلب دمج رقم " + str(pr.get("number")) + ":\n" + str(pr.get("url"))
+                  + "\nالاختبارات كلها عدّت. الدمج والنشر بإيدك انت في جيت هاب — أنا مابدمجش على main لوحدي.")
 
 # ================= الأمن: أصول مسموحة + فحص دفاعي (للمالك بس) =================
 ASSET_KEY = "rafeeq:assets"
