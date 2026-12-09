@@ -151,6 +151,7 @@ class Brains(unittest.TestCase):
                  "plan": "free", "exp": None, "has_pw": False}
         ui = _w.chat_page(owner)
         self.assertIn("100dvh", ui)
+        self.assertIn('__VOICE__', ui)  # بتتبدل بصوت المستخدم في الراوت
         self.assertIn("متصل", ui)
         self.assertIn('class="cmp"', ui)
         self.assertIn('id="recbar"', ui)
