@@ -876,15 +876,21 @@ const I_PAUSE = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="tr
 function add(cls){const d=document.createElement('div');d.className='msg '+cls;chat.appendChild(d);chat.scrollTop=chat.scrollHeight;return d;}
 function say(el,text){el.textContent=text;chat.scrollTop=chat.scrollHeight;}
 function fmt(s){s=Math.max(0,Math.round(s||0));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0');}
-function voiceBubble(src, mine, autoplay){
+function voiceBubble(src, mine, autoplay, known){
   const d=document.createElement('div'); d.className='vbub '+(mine?'me':'bot');
   d.innerHTML='<button class="pl" aria-label="تشغيل">'+I_PLAY+'</button><span class="bar"><i></i></span><span class="dur">0:00</span>';
   const a=document.createElement('audio'); a.preload='metadata'; a.src=src; d.appendChild(a);
   const btn=d.querySelector('.pl'), bar=d.querySelector('.bar i'), dur=d.querySelector('.dur');
-  function paint(){ const t=a.currentTime||0, total=isFinite(a.duration)?a.duration:0;
-    bar.style.width = total? Math.min(100, (t/total)*100)+'%' : '0%';
-    dur.textContent = total? fmt(t)+' / '+fmt(total) : fmt(t); }
-  a.addEventListener('loadedmetadata', paint); a.addEventListener('timeupdate', paint);
+  d.knownDur = known || 0;
+  function total(){ if(a.duration>0 && isFinite(a.duration)) return a.duration;
+    if(d.knownDur>0) return d.knownDur;
+    if(a.ended) return a.currentTime||0;
+    return 0; }
+  function paint(){ const t=a.currentTime||0, tt=total();
+    bar.style.width = tt? Math.min(100, (t/tt)*100)+'%' : '0%';
+    dur.textContent = tt? fmt(t)+' / '+fmt(tt) : fmt(t); }
+  a.addEventListener('loadedmetadata', paint); a.addEventListener('durationchange', paint);
+  a.addEventListener('timeupdate', paint);
   a.addEventListener('ended', ()=>{ btn.innerHTML=I_PLAY; paint(); });
   btn.addEventListener('click', ()=>{ if(a.paused){ a.play().catch(()=>{}); } else { a.pause(); } });
   a.addEventListener('play', ()=>btn.innerHTML=I_PAUSE); a.addEventListener('pause', ()=>btn.innerHTML=I_PLAY);
@@ -939,13 +945,13 @@ mic.addEventListener('pointerup', e=>{ e.preventDefault(); stopRec(); });
 mic.addEventListener('pointercancel', ()=>stopRec());
 mic.addEventListener('contextmenu', e=>e.preventDefault());
 let player=null, q=[], tRelease=0;
-function enqueueAudio(src){
-  q.push(src);
-  if(!player){ const b=voiceBubble(src,false,true); player=b.audioEl; player.addEventListener('ended', advanceAudio); }
+function enqueueAudio(src, dur){
+  q.push({src:src, dur:dur||0});
+  if(!player){ const b=voiceBubble(src,false,true,dur); player=b.audioEl; player.addEventListener('ended', advanceAudio); }
 }
 function advanceAudio(){
   q.shift();
-  if(q.length && player){ player.src=q[0]; player.play().catch(()=>{}); }
+  if(q.length && player){ player.knownDur=q[0].dur; player.src=q[0].src; player.play().catch(()=>{}); }
 }
 async function sendVoice(blob){
   if(blob.size < 1200){ vst.textContent='التسجيل قصير أوي، جرب تاني.'; return; }
@@ -973,7 +979,7 @@ async function sendVoice(blob){
         let ev; try{ ev=JSON.parse(line); }catch(_){ continue; }
         if(ev.t==='audio'){
           if(!gotAudio){ gotAudio=true; firstMs=Math.round(performance.now()-tRelease); if(wait.parentNode) wait.remove(); }
-          enqueueAudio('data:'+(ev.mime||'audio/ogg')+';base64,'+ev.audio);
+          enqueueAudio('data:'+(ev.mime||'audio/ogg')+';base64,'+ev.audio, ev.dur);
         } else if(ev.t==='voice_note'){ note=ev.text||''; }
         else if(ev.t==='reply'||ev.t==='error'){ errText=ev.voice_error||ev.reply||ev.error||''; }
       }
@@ -1655,6 +1661,20 @@ def _nd(h, obj):
         return False
 
 
+def ogg_seconds(data):
+    """مدة الصوت بالثواني من آخر صفحة ogg (جرانول ÷ 48000) — من غير أي أداة خارجية."""
+    try:
+        i = data.rfind(b"OggS")
+        while i >= 0:
+            gran = int.from_bytes(data[i + 6:i + 14], "little")
+            if gran > 0:
+                return round(gran / 48000.0, 2)
+            i = data.rfind(b"OggS", 0, i)
+    except Exception:
+        pass
+    return 0
+
+
 def voice_stream(h, u, js, gender):
     """المسار السريع: تفريغ → رد متدفق → أول جملة تتكلم فوراً والباقي وراها."""
     import queue as _queue
@@ -1729,7 +1749,8 @@ def voice_stream(h, u, js, gender):
                     first_audio_ms = int((time.time() - t0) * 1000)
                 labels.append(label)
                 if _nd(h, {"t": "audio", "audio": base64.b64encode(data).decode(),
-                           "mime": m or "audio/ogg", "voice": label}):
+                           "mime": m or "audio/ogg", "voice": label,
+                           "dur": ogg_seconds(data) if (m or "").endswith("ogg") else 0}):
                     sent_any = True
             else:
                 failed += 1
