@@ -2159,8 +2159,7 @@ def wav_to_ogg(wav_bytes, fade=False):
         args = [ff, "-y", "-loglevel", "error", "-i", tmp_in, "-c:a", "libopus", "-b:a", "32k",
                 "-ar", "48000", "-ac", "1"]
         if fade:
-            args += ["-af", ("afade=t=in:st=0:d=0.02,areverse,afade=t=in:st=0:d=0.08,areverse,"
-                    "apad=pad_dur=0.06")]
+            args += ["-af", "afade=t=in:st=0:d=0.01,areverse,afade=t=in:st=0:d=0.03,areverse"]
         args.append(tmp_out)
         subprocess.run(args, check=True, timeout=60)
         with open(tmp_out, "rb") as f:
