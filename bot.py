@@ -3030,6 +3030,13 @@ def sec_is_request(text):
 def sec_log(kind, who, target, note=""):
     entry = {"at": int(time.time()), "kind": kind, "who": str(who), "target": str(target)[:120], "note": str(note)[:160]}
     print("sec", kind, entry["who"], entry["target"][:60], flush=True)
+    # نسخة في سجل التدقيق المركزي (نفس اللي بيظهر في لوحة الإدارة)
+    try:
+        w = globals().get("_webapp")
+        if w is not None and hasattr(w, "audit"):
+            w.audit("telegram:" + entry["who"], "sec_" + str(kind), entry["target"], {"note": entry["note"]})
+    except Exception:
+        pass
     if store_ready():
         try:
             store_cmd([["RPUSH", SEC_LOG_KEY, json.dumps(entry, ensure_ascii=False)],
