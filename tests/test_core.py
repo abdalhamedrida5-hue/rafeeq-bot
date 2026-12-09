@@ -174,9 +174,12 @@ class Brains(unittest.TestCase):
         cust = {"id": 2, "email": "c@example.com", "name": "y", "is_admin": False,
                 "plan": "free", "exp": None, "has_pw": False}
         for u in (owner, cust):
-            self.assertIn("العامية المصرية", _w.chat_system(u))
-            self.assertIn("ممنوع الفصحى", _w.chat_system(u))
-            self.assertIn("العامية المصرية", _w.chat_system(u, "voice"))
+            st = _w.chat_system(u)
+            self.assertIn("مصري قاهري", st)
+            self.assertIn("ممنوع الفصحى", st)
+            self.assertIn("يا معلم", st)
+            self.assertIn("هههه", st)
+            self.assertIn("ممنوع أي ماركداون", st)
             self.assertIn("هيتحول لصوت", _w.chat_system(u, "voice"))
         self.assertNotIn("هيتحول لصوت", _w.chat_system(owner))
 
@@ -218,7 +221,10 @@ class Brains(unittest.TestCase):
         self.assertIn("audible smile", _w.VOICE_PERFORMANCE)
         self.assertIn("natural Cairo dialect", _w.VOICE_PERFORMANCE)
         src = open(_w.__file__, encoding="utf-8").read()
-        self.assertIn("system_instruction", src[src.index("def _tts_pcm("):src.index("def tts_gemini(")])
+        tts = src[src.index("def _tts_prompt("):src.index("def tts_gemini(")]
+        self.assertIn("#### TRANSCRIPT", tts)
+        self.assertIn("DIRECTOR'S NOTES", tts)
+        self.assertIn("if e.code == 429 and attempt == 0", tts)
         seq = []
 
         def fake_gem(text, gender="male"):

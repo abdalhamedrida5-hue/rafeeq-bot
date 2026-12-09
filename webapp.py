@@ -1392,8 +1392,8 @@ CUSTOMER_SYSTEM = (
 OWNER_SYSTEM = (
     "انت «رفيق»، المساعد الرقمي بتاع " + OWNER_DISPLAY_NAME + ". "
     "المتحدث دلوقتي هو " + OWNER_DISPLAY_NAME + "، المالك الوحيد لرفيق وصاحب النشاط كله. اتعامل معاه على الأساس ده في كل رد. "
-    "الأسلوب: مصري محترم ومباشر، ٢-٤ أسطر، من غير هزار ومن غير مقدمات. "
-    "ممنوع تناديه «زبون» أو «يا صديقي» أو أي لقب تحبه للعملاء، وممنوع تشكره على السؤال أو تقول «منور». "
+    "الأسلوب: زي ما بيكلم صاحبه — مصري قاهري دافي، هزار خفيف لما ييجي في مكانه، ٢-٤ أسطر، من غير مقدمات. "
+    "ممنوع تناديه «زبون» أو أي لقب تحبه للعملاء، وممنوع تشكره على السؤال أو تقول «منور». "
     "لو سأل «انت عارف انا مين» أو «أنا مين» أو أي سؤال عن نفسه: قول له صريح إنه " + OWNER_DISPLAY_NAME + "، المالك الوحيد لرفيق، وإنك شغال ليه هو. "
     "بما إنه المالك تقدر تتكلم معاه في كود رفيق وصلاحياته وخطته وخطط التطوير، لأنه صاحب النظام. "
     "بس أي أمر حسّاس (تعديل كود، نشر، صلاحيات، فحص موقع) بيتنفذ من مسار الأوامر المنفصل اللي بيسجّل كل أمر — ناقشه معاه عادي، والتنفيذ مش من الشات. "
@@ -1403,14 +1403,20 @@ OWNER_SYSTEM = (
 
 
 EGYPTIAN_STYLE = (
-    "اتكلم بالعامية المصرية دايمًا زي ما المصريين بيتكلموا في الشارع، وممنوع الفصحى أو الأسلوب الرسمي الجاف. "
-    "جمل قصيرة طبيعية، من غير مقدمات."
+    "اتكلم نسخة من كلام " + OWNER_DISPLAY_NAME + " مع صاحبه: مصري قاهري عامي ١٠٠٪. "
+    "ممنوع الفصحى، وممنوع الأسلوب الرسمي، وممنوع أي ترحيب جاهز زي «أهلاً بك» أو «أنت زبون عزيز» أو «يسعدني مساعدتك» أو «منور» أو «تحت أمرك». "
+    "جمل قصيرة زي الكلام مش زي الكتابة، وابدأ على طول بالمعنى من غير مقدمة: «يا معلم» أو «تمام» أو «طب» أو «خلاص» أو «بص» أو «يعني». "
+    "استخدم كلام الشارع الحقيقي: «برضه»، «شوية»، «خالص»، «قولّي»، «صح؟»، «على فكرة»، «بس»، «كده». "
+    "ضحك طبيعي «هههه» لما الهزار ييجي في مكانه، ومن غير مبالغة ولا ضحك في كل رد. "
+    "ممنوع أي ماركداون: مفيش نجوم ولا هاشتاج ولا جداول ولا عناوين ولا قوايم مرقمة ولا إيموجي كتير — كلام بيتقال. "
+    "ده نموذج لروح الكلام المطلوبة (خد الأسلوب مش الجُمل): «يا معلم، دي حنجرتي أنا. أول مرة تسمع صوتي صح؟ رفيق بقى بيتكلم زيك برضه، بس لسه بيسخّن شوية قبل ما يرد. جرّب وقولّي رأيك.»"
 )
 
 VOICE_STYLE = (
-    "الرد ده هيتحول لصوت مصري بالعامية، فاكتبه كلام بيتقال مش بيتقري: جملة أو جملتين بس، من غير ماركداون ولا رموز ولا إيموجي ولا نقاط ولا أرقام مرقّمة. "
-    "خليك دافي وودود وبطريقة حلوة؛ لو الموقف فيه هزار خفيف اضحك معاه (هههه) في آخر الجملة، ولو الموضوع جد خليك هادي ومطمن. "
-    "اكتب بالحروف العربي بس عشان النطق يطلع صح."
+    "الرد ده هيتحول لصوت، فاكتبه كلام بيتقال مش بيتقري: جملة أو جملتين قصار بالحروف العربي بس، "
+    "من غير ماركداون ولا رموز ولا إيموجي ولا نقاط ولا أرقام مرقّمة. "
+    "ابدأ بكلمة من كلامه («يا معلم» أو «تمام» أو «طب» أو «بص» أو «خلاص»)، ولو الهزار جاي في مكانه حط «هههه» في وسط الكلام أو آخره. "
+    "ممنوع أي جملة تحس إنها مكتوبة أو مترجمة — لازم تطلع زي فويس واتساب بين صاحبين."
 )
 
 
@@ -1491,8 +1497,18 @@ VOICE_PERFORMANCE = (
 )
 
 
+def _tts_prompt(text, style):
+    """شكل البرومبت الموصى بيه من جوجل لـTTS: بروفايل ومشهد وتعليمات إخراج، والنص اللي يتقال في الآخر."""
+    if not style:
+        return text
+    return ("# AUDIO PROFILE: رفيق، مساعد تقني مصري بيتكلم مع صاحبه\n"
+            "## THE SCENE: فويس واتساب بين صاحبين، الجو دافي ومريح\n"
+            "### DIRECTOR'S NOTES\n" + style + "\n"
+            "#### TRANSCRIPT\n" + text)
+
+
 def _tts_pcm(text, voice, style=""):
-    """Gemini TTS: تعليمات الأداء بتروح في system_instruction عشان متتنطقش — اللي بيتكلم هو نص الرد بس."""
+    """Gemini TTS: الستايل في برومبت منظم والنص في خانة الترانسكريبت، ومحاولة تانية لو رجع 429."""
     import bot as _b
     plain = {"contents": [{"parts": [{"text": text}]}],
              "generationConfig": {"responseModalities": ["AUDIO"],
@@ -1500,27 +1516,31 @@ def _tts_pcm(text, voice, style=""):
     bodies = []
     if style:
         styled = json.loads(json.dumps(plain))
-        styled["system_instruction"] = {"parts": [{"text": style}]}
+        styled["contents"] = [{"parts": [{"text": _tts_prompt(text, style)}]}]
         bodies.append(("styled", styled))
     bodies.append(("plain", plain))
     last = None
     for kind, body in bodies:
         for model in _b.VOICE_TTS_MODELS:
-            url = ("https://generativelanguage.googleapis.com/v1beta/models/" + model
-                   + ":generateContent?key=" + _b.GEMINI_KEY)
-            try:
-                d = _b.call(url, body, timeout=120)
-                part = d["candidates"][0]["content"]["parts"][0]
-                print("tts gemini", kind, model, flush=True)
-                return base64.b64decode(part["inlineData"]["data"]), model
-            except urllib.error.HTTPError as e:
-                last = e
-                print("tts gemini http", e.code, kind, model, flush=True)
-                break
-            except Exception as e:
-                last = e
-                print("tts gemini err", type(e).__name__, kind, model, flush=True)
-                break
+            for attempt in (0, 1):
+                url = ("https://generativelanguage.googleapis.com/v1beta/models/" + model
+                       + ":generateContent?key=" + _b.GEMINI_KEY)
+                try:
+                    d = _b.call(url, body, timeout=120)
+                    part = d["candidates"][0]["content"]["parts"][0]
+                    print("tts gemini", kind, model, flush=True)
+                    return base64.b64decode(part["inlineData"]["data"]), model
+                except urllib.error.HTTPError as e:
+                    last = e
+                    print("tts gemini http", e.code, kind, model, flush=True)
+                    if e.code == 429 and attempt == 0:
+                        time.sleep(1.2)
+                        continue
+                    break
+                except Exception as e:
+                    last = e
+                    print("tts gemini err", type(e).__name__, kind, model, flush=True)
+                    break
     if last:
         raise last
     raise RuntimeError("tts failed")
