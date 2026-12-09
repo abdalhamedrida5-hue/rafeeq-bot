@@ -13,8 +13,11 @@
 1. Render → الخدمة → Environment: شيل `RENDER_DEPLOY_HOOK` من بيئة البوت (مابقاش محتاجه).
 2. GitHub → Settings → Secrets and variables → Actions: ضيف `RENDER_DEPLOY_HOOK` بنفس اللينك.
 3. GitHub → Settings → Environments: أنشئ بيئة اسمها `production` وفعّل Required reviewers وحط نفسك.
-   الـworkflow `.github/workflows/deploy.yml` بيستنى موافقتك قبل أي نشر.
-4. توكن البوت: يفضل يبقى `Contents: Read and write` على فرع بس + `Pull requests: Read and write`.
+4. ملف النشر الآلي `.github/workflows/deploy.yml`: توكن البوت الحالي مالوش صلاحية الكتابة على
+   `.github/workflows/` (جيت هاب بيرفضها 403 لأي توكن من غير Workflows: Read and write).
+   يعني الملف ده لازم يتضاف إما بتوكن فيه الصلاحية دي، أو بإيد صاحب الحساب من المتصفح.
+   لحد ما يتضاف، النشر بعد الدمج بيبقى Manual Deploy من Render.
+5. توكن البوت: يفضل يبقى `Contents: Read and write` على فرع بس + `Pull requests: Read and write`.
    ملاحظة صريحة: جيت هاب مابيفصلش صلاحية الكتابة على الفروع عن الكتابة على `main` في نفس التوكن؛
    الحماية الحقيقية هي قاعدة الفرع نفسها. متحاولش تشيل `Contents: Write` لأن البوت مش هيقدر يعمل commit على فرع.
 
