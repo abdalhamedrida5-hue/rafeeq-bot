@@ -210,6 +210,7 @@ class Brains(unittest.TestCase):
         self.assertIn("Casual Egyptian Arabic voice note to a close friend", _w.VOICE_PERFORMANCE)
         self.assertIn("audible smile", _w.VOICE_PERFORMANCE)
         self.assertIn("natural Cairo dialect", _w.VOICE_PERFORMANCE)
+        self.assertIn("Say only the text after the colon", _w.VOICE_SAY_ONLY)
         seq = []
 
         def fake_gem(text, gender="male"):
