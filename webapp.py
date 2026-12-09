@@ -1485,10 +1485,13 @@ VOICE_PERFORMANCE = (
 )
 
 
+VOICE_SAY_ONLY = " Say only the text after the colon, and nothing else: "
+
+
 def tts_gemini(text, gender="male"):
     """الصوت الأساسي: Gemini TTS بصوت Achird (نفس الصوت اللي المستخدم سمعه) مع تعليمات الأداء."""
     import bot as _b
-    pcm, _model = _b.tts_pcm(text, "Achird", VOICE_PERFORMANCE)
+    pcm, _model = _b.tts_pcm(text, "Achird", VOICE_PERFORMANCE + VOICE_SAY_ONLY)
     ogg = _b.wav_to_ogg(_b.pcm_wav(pcm))
     if ogg:
         return ogg, "audio/ogg", "gemini:Achird"
@@ -1731,8 +1734,9 @@ def voice_stream(h, u, js, gender):
         print("voice stream all tts failed", failed, flush=True)
     elif labels and not str(labels[0]).startswith("gemini"):
         _nd(h, {"t": "voice_note", "text": "الصوت الأساسي مش راضي يشتغل دلوقتي، فرديت بصوت احتياطي"})
-    _nd(h, {"t": "done", "ms": {"stt": stt_ms, "llm_first": llm_first,
-                                "first_audio": first_audio_ms, "total": int((time.time() - t0) * 1000)}})
+    _nd(h, {"t": "done", "reply": reply, "parts": len(labels),
+            "ms": {"stt": stt_ms, "llm_first": llm_first,
+                   "first_audio": first_audio_ms, "total": int((time.time() - t0) * 1000)}})
     return True
 
 
