@@ -9,6 +9,7 @@ import importlib
 
 REGISTRY = [
     {"id": "security", "module": "brains.security", "title": "الأمن السيبراني"},
+    {"id": "programming", "module": "brains.programming", "title": "البرمجة وهندسة البرمجيات"},
     {"id": "mobile_software", "module": "brains.mobile_software", "title": "سوفت وير الموبايل"},
     {"id": "design3d", "module": "brains.design3d", "title": "تصميم 3D"},
     {"id": "autocad", "module": "brains.autocad", "title": "أوتوكاد وتخطيط وإنشاء"},
