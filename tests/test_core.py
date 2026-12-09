@@ -108,6 +108,7 @@ class Brains(unittest.TestCase):
         self.assertIn("الطاعة", bot)
         self.assertIn("تعديل كودي ملكي ومسؤوليتي", bot)
         self.assertIn("انت مش المالك ومش بتدي صلاحيات", bot)
+        self.assertIn("الحاجة دي لصاحب النشاط بس", bot)
 
     def test_owner_gate_present_in_sources(self):
         bot = _read("bot.py", "bot_new.py")
