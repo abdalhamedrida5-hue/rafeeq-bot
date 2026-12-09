@@ -110,6 +110,24 @@ class Brains(unittest.TestCase):
         self.assertIn("انت مش المالك ومش بتدي صلاحيات", bot)
         self.assertIn("الحاجة دي لصاحب النشاط بس", bot)
 
+    def test_chat_context_knows_the_owner(self):
+        import webapp as _w
+        owner = {"id": 1, "email": "owner-test@example.com", "name": "عبد الحميد", "is_admin": True,
+                 "plan": "free", "exp": None, "has_pw": False}
+        cust = {"id": 2, "email": "cust@example.com", "name": "زبون", "is_admin": False,
+                "plan": "free", "exp": None, "has_pw": False}
+        o = _w.chat_system(owner)
+        c = _w.chat_system(cust)
+        self.assertIn("عبد الحميد", o)
+        self.assertIn("المالك الوحيد", o)
+        self.assertNotIn("زبون", o.split("ممنوع")[0])  # مفيش نداء «زبون» في سياق المالك
+        self.assertNotIn("المالك الوحيد", c)
+        self.assertIn("عميل عادي", c)
+        self.assertEqual(_w.chat_system(None), _w.CUSTOMER_SYSTEM)
+        web = _read("webapp.py", os.path.join("web", "webapp.py"))
+        self.assertIn("chat_system(u)", web)          # الشات بيستخدم السياق حسب الهوية
+        self.assertIn("owner_only(u)", web)           # حارس الأوامر الحساسة زي ما هو
+
     def test_code_request_gate_blocks_owner_claims(self):
         import re as _re
         web = _read("webapp.py", os.path.join("web", "webapp.py"))
