@@ -3760,11 +3760,12 @@ def handle(msg):
     if not owner and text is not None and (
             sec_is_request(text)
             or re.match(r"^/(sec|asset|hardening|harden|seclog|probe|retest|report|device|model|plan|budget|be)\b", text.strip(), re.I)
-            or (guard is not None and guard.is_sensitive(text))):
+            or (guard is not None and guard.is_sensitive(text))
+            or any(m in text for m in SELF_DEV_MARKERS)):
         sec_log("refused", uid, text[:100], "أمر حساس من غير المالك")
         if guard is not None:
             guard.note_denied("telegram", uid, text[:120])
-        send(chat_id, "الأوامر والأدوات دي متاحة لصاحب النشاط بس. لو محتاج خدمة من خدماتنا، اسألني وأنا أساعدك.")
+        send(chat_id, "الحاجة دي لصاحب النشاط بس.")
         return
     from_voice = False
     vmsg = msg.get("voice") or msg.get("audio") or msg.get("video_note") or {}
