@@ -118,6 +118,8 @@ class Brains(unittest.TestCase):
         self.assertIn("owner_only(u)", web)
         self.assertIn("def denied_page(", web)
         self.assertIn("audit_denied(", web)
+        self.assertIn("SELF_DEV_MARKERS", bot)
+        self.assertIn("_code_request(text)", web)
 
 
 if __name__ == "__main__":
