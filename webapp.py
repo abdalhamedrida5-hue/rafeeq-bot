@@ -2215,10 +2215,12 @@ def chat_answer(u, text, mode="text"):
     used = usage_today(u["id"])
     if used >= lim:
         return {"reply": "وصلت حد الاستخدام النهارده (" + str(lim) + " رسالة). بكرة يرجع تاني، أو فعّل كود اشتراك."}
+    _tc = time.time()
     try:
         reply = ""
         if _needs_web(text):
             reply = _web_answer(text, voice=(mode == "voice"))
+            print("TIMING web_answer", round(time.time() - _tc, 2), flush=True)
         if not reply and _ASK:
             reply = _ASK(chat_system(u, mode), text, 0.4, 700) or ""
             if reply and _needs_web(text):
@@ -2236,6 +2238,7 @@ def chat_answer(u, text, mode="text"):
     except Exception:
         pass
     log_event(u["id"], "chat", text[:120])
+    print("TIMING chat_total", round(time.time() - _tc, 2), "mode", mode, flush=True)
     return {"reply": reply}
 
 
