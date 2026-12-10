@@ -2021,7 +2021,7 @@ def ask_stream(system, prompt, temperature=0.4, max_tokens=700):
         req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
         got = False
         try:
-            with urllib.request.urlopen(req, timeout=90) as r:
+            with urllib.request.urlopen(req, timeout=10) as r:
                 for line in r:
                     line = line.decode("utf-8", "replace").strip()
                     if not line.startswith("data:"):
