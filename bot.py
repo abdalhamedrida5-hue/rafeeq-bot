@@ -827,8 +827,75 @@ def _is_recommendation(q):
     return any(w in t for w in _REC_WORDS)
 
 
+def ddg_html(q, limit=6):
+    """بحث ويب مجاني شغال: نتايج DuckDuckGo HTML (عنوان + لينك)."""
+    out = []
+    try:
+        u = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(q)
+        raw = http_get(u, timeout=20, limit=400000)
+    except Exception as e:
+        print("ddg html error", type(e).__name__, str(e)[:80], flush=True)
+        return []
+    for m in re.finditer(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', raw, re.S):
+        href = html.unescape(m.group(1))
+        if "uddg=" in href:
+            try:
+                href = urllib.parse.unquote(re.search(r"uddg=([^&]+)", href).group(1))
+            except Exception:
+                continue
+        title = html.unescape(re.sub(r"<[^>]+>", "", m.group(2))).strip()
+        if href.startswith("http") and title and href not in [x[1] for x in out]:
+            out.append((title[:90], href))
+        if len(out) >= limit:
+            break
+    print("ddg html", len(out), flush=True)
+    return out
+
+
+def answer_from_pages(q, hits, want_date=True):
+    """يقرا أول صفحتين من نتايج البحث ويطلع إجابة برقم وتاريخ ومصدر."""
+    for title, link in hits[:3]:
+        try:
+            ptitle, body = fetch_page(link)
+        except Exception as e:
+            print("page fetch error", type(e).__name__, str(e)[:80], flush=True)
+            continue
+        if len(body) < 200:
+            continue
+        prompt = ("السؤال: " + q + "\n\nنص الصفحة (" + link + "):\n" + body[:6000]
+                  + "\n\n---\nلو الصفحة مش عن نفس موضوع السؤال اكتب كلمة واحدة بس: غير-متعلق.\n"
+                  "غير كده اكتب إجابة واحدة قصيرة بالعامية المصرية في سطر واحد: الرقم/المعلومة المطلوبة، "
+                  "وبعدها التاريخ اللي في الصفحة لو مذكور (زي: بتاريخ 10 ديسمبر 2026). "
+                  "ممنوع مقدمة وممنوع سؤال وممنوع أي كلام زيادة. لو مفيش رقم واضح اكتب: مفيش رقم.")
+        try:
+            ans = ask_once("انت بتقرا صفحة ويب وبتجاوب سؤال بالعامية المصرية من غير أي زيادة.", prompt, 0.2, 300)
+        except Exception as e:
+            print("extract error", type(e).__name__, flush=True)
+            ans = None
+        if not ans:
+            continue
+        if "غير-متعلق" in ans:
+            print("page irrelevant", link[:60], flush=True)
+            continue
+        if "مفيش رقم" in ans:
+            print("page no number", link[:60], flush=True)
+            continue
+        return ans.strip(), [(title or ptitle or link, link)]
+    return "", []
+
 def search_web(q):
     """Fresh answer with sources: Gemini grounding first, DuckDuckGo as fallback."""
+    # ١) البحث المجاني الشغال: DuckDuckGo HTML + قراءة الصفحة (بمصدر وتاريخ)
+    try:
+        hits = ddg_html(q)
+    except Exception as e:
+        print("ddg html fail", type(e).__name__, flush=True)
+        hits = []
+    if hits:
+        ans, srcs = answer_from_pages(q, hits)
+        if ans:
+            print("search ddg-html out", len(ans), flush=True)
+            return ans, srcs
     body = {"contents": [{"role": "user", "parts": [{"text": q}]}],
             "tools": [{"google_search": {}}],
             "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1400}}
