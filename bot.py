@@ -1187,7 +1187,7 @@ def search_web(q):
     if ans:
         print("search fx out", ans[:60], flush=True)
         return ans, srcs
-    snips = searx_snippets(q, 3.0)
+    snips = []  # SearXNG: no public instance answered from Render (tested 11 hosts), so it is off
     if snips:
         ans, srcs = answer_from_snippets(q, snips, deadline=time.time() + 4.0)
         if ans:
