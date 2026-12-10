@@ -850,7 +850,7 @@ body{background:#0b0f14;color:#e6edf3;font-family:system-ui,-apple-system,'Segoe
 .vpick select{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:8px;padding:4px 8px;font-family:inherit}
 </style></head><body>
 <div class="hd"><div class="av">ر</div><div><div class="nm">رفيق</div><div class="st" id="stt">متصل</div></div>
-<a class="back" href="/app/call" style="margin-inline-end:6px">مكالمة صوت</a><a class="back" href="/app">رجوع للوحة</a></div>
+<a class="back" href="/app">رجوع للوحة</a></div>
 <div id="chat"><div class="msg bot">أهلاً """ + name + """، أنا رفيق. اكتب رسالة أو سجل بصوتك وأنا أرد عليك.</div></div>
 <div class="recbar" id="recbar"><span class="dot"></span><span class="tm" id="tm">00:00</span><span class="hint">سيب الزرار عشان تبعته</span></div>
 <div class="cmp">
