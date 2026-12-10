@@ -13,6 +13,7 @@ sys.path.insert(0, ROOT)
 
 import devmode
 import guard
+import webapp as W
 
 
 def _read(*names):
@@ -459,6 +460,33 @@ class Brains(unittest.TestCase):
         self.assertIn("audit_denied(", web)
         self.assertIn("SELF_DEV_MARKERS", bot)
         self.assertIn("_code_request(text)", web)
+
+
+class SayableTests(unittest.TestCase):
+    """النطق: المصطلح الإنجليزي والرقم لازم يتكتبوا زي ما بيتقالوا."""
+
+    def test_tech_terms_are_spelled_for_speech(self):
+        out = W.sayable("اعمل fastboot وبعدين ادخل ADB وشوف IMEI")
+        self.assertIn("فاست بوت", out)
+        self.assertIn("إيه دي بي", out)
+        self.assertIn("آي إم إي آي", out)
+        self.assertNotIn("fastboot", out)
+
+    def test_numbers_become_egyptian_words(self):
+        self.assertIn("ميتين وتسعة وأربعين", W.sayable("السعر 249 جنيه"))
+        self.assertIn("تلاتة", W.sayable("3 مشاكل"))
+        self.assertIn("مية", W.sayable("100"))
+
+    def test_for_voice_runs_through_sayable(self):
+        out = W.for_voice("**اعمل** backup على 2 جهاز 🙂 https://x.com")
+        self.assertIn("باك أب", out)
+        self.assertNotIn("*", out)
+        self.assertNotIn("http", out)
+
+    def test_reply_rules_reach_the_prompt(self):
+        p = W.chat_system({"email": "a@b.c", "name": "x"}, "voice")
+        self.assertIn("أول سطر هو الإجابة", p)
+        self.assertIn("ممنوع عرض مساعدة في الآخر", p)
 
 
 if __name__ == "__main__":
