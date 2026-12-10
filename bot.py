@@ -778,7 +778,8 @@ def ask_once(system, prompt, temperature=0.4, max_tokens=900):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
         try:
             d = call(url, body, timeout=90)
-            reply = (d["candidates"][0]["content"]["parts"][0].get("text") or "").strip()
+            _parts = (d["candidates"][0].get("content") or {}).get("parts") or []
+            reply = "".join((_p.get("text") or "") for _p in _parts).strip()
             if len(reply) > 1:
                 return reply
             print("once", model, "empty", flush=True)
@@ -850,6 +851,9 @@ def search_web(q):
                 return reply, srcs
         except urllib.error.HTTPError as e:
             print("search", model, "HTTP", e.code, flush=True)
+            if e.code == 429:
+                print("search quota exhausted, stop trying models", flush=True)
+                break
         except Exception as e:
             print("search", model, type(e).__name__, flush=True)
     if _is_recommendation(q):
