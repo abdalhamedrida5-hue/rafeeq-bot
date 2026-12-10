@@ -850,7 +850,7 @@ body{background:#0b0f14;color:#e6edf3;font-family:system-ui,-apple-system,'Segoe
 .vpick select{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:8px;padding:4px 8px;font-family:inherit}
 </style></head><body>
 <div class="hd"><div class="av">ر</div><div><div class="nm">رفيق</div><div class="st" id="stt">متصل</div></div>
-<a class="back" href="/app">رجوع للوحة</a></div>
+<a class="back" href="/app/call" style="margin-inline-end:6px">مكالمة صوت</a><a class="back" href="/app">رجوع للوحة</a></div>
 <div id="chat"><div class="msg bot">أهلاً """ + name + """، أنا رفيق. اكتب رسالة أو سجل بصوتك وأنا أرد عليك.</div></div>
 <div class="recbar" id="recbar"><span class="dot"></span><span class="tm" id="tm">00:00</span><span class="hint">سيب الزرار عشان تبعته</span></div>
 <div class="cmp">
@@ -999,6 +999,215 @@ async function sendVoice(blob){
 }
 </script></body></html>"""
 
+
+
+def call_page(user):
+    """مكالمة صوت مع رفيق: وش متحرك + ميك + رد صوتي (نفس خط الصوت الموجود)."""
+    name = html.escape((user["name"] or "").split(" ")[0])
+    body = r"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0f14">
+<title>مكالمة · رفيق</title><style>
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:radial-gradient(120% 90% at 50% 0%,#151a2b 0%,#0b0f14 60%);color:#e6edf3;
+ font-family:system-ui,-apple-system,'Segoe UI',Tahoma,sans-serif;display:flex;flex-direction:column;height:100dvh;overflow:hidden}
+.hd{flex:none;display:flex;align-items:center;gap:10px;padding:10px 12px;background:rgba(15,21,29,.75);backdrop-filter:blur(6px);border-bottom:1px solid #1f2937}
+.hd .av{width:36px;height:36px;border-radius:50%;background:linear-gradient(140deg,#1f6feb,#4c2fb0);display:flex;align-items:center;justify-content:center;font-weight:700}
+.hd .nm{font-weight:700;font-size:16px;line-height:1.2}
+.hd .sub{font-size:12px;color:#8b949e}
+.hd .back{margin-inline-start:auto;color:#8b949e;font-size:13px;text-decoration:none;border:1px solid #30363d;border-radius:10px;padding:5px 10px}
+.stage{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:8px 16px;min-height:0}
+#face{width:min(74vw,320px);height:min(74vw,320px);display:block}
+.st{font-size:16px;color:#c9b8ff;min-height:24px;text-align:center}
+.rep{max-width:640px;width:100%;overflow-y:auto;max-height:26vh;font-size:15px;line-height:1.7;color:#e6edf3;text-align:center;padding:0 6px}
+.heard{font-size:13px;color:#8b949e;text-align:center;min-height:18px}
+.foot{flex:none;display:flex;flex-direction:column;align-items:center;gap:8px;padding:10px 16px 22px}
+#mic{width:86px;height:86px;border-radius:50%;border:0;cursor:pointer;display:flex;align-items:center;justify-content:center;
+ background:linear-gradient(150deg,#1f6feb,#4c2fb0);color:#fff;box-shadow:0 10px 30px rgba(76,47,176,.45);transition:transform .12s}
+#mic:active{transform:scale(.95)}
+#mic.rec{background:linear-gradient(150deg,#a78bfa,#4c2fb0);animation:pl 1.4s infinite}
+@keyframes pl{50%{box-shadow:0 0 0 14px rgba(167,139,250,.16),0 10px 30px rgba(76,47,176,.45)}}
+.hint{font-size:12px;color:#8b949e;text-align:center}
+#file{display:none}
+.lnk{color:#8b949e;font-size:12px;text-decoration:underline;cursor:pointer;background:none;border:0}
+</style></head><body>
+<div class="hd"><div class="av">ر</div><div><div class="nm">رفيق</div><div class="sub" id="sub">مكالمة صوت</div></div>
+<a class="back" href="/app/chat">المحادثة</a></div>
+<div class="stage">
+  <canvas id="face" width="640" height="640" aria-label="وش رفيق"></canvas>
+  <div class="st" id="st">اضغط الزرار واتكلم</div>
+  <div class="heard" id="heard"></div>
+  <div class="rep" id="rep"></div>
+</div>
+<div class="foot">
+  <button id="mic" type="button" aria-label="اتكلم">
+    <svg viewBox="0 0 24 24" width="36" height="36" aria-hidden="true"><rect x="9" y="2.5" width="6" height="12.5" rx="3" fill="currentColor"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M12 18v3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+  </button>
+  <div class="hint" id="hint">اضغط مرة تبدأ، واضغط تاني تبعتها</div>
+  <input type="file" id="file" accept="audio/*">
+  <button class="lnk" id="pick" type="button">الميك مش شغال؟ ابعت تسجيل من جهازك</button>
+</div>
+<script>
+const csrf = "__CSRF__";
+const cv = document.getElementById('face'), ctx = cv.getContext('2d');
+const stEl = document.getElementById('st'), heardEl = document.getElementById('heard'), repEl = document.getElementById('rep');
+const micBtn = document.getElementById('mic'), hint = document.getElementById('hint'), sub = document.getElementById('sub');
+const fileIn = document.getElementById('file'), pick = document.getElementById('pick');
+let state = 'idle', mouth = 0, mouthT = 0, level = 0, levelT = 0, blink = 0, t0 = performance.now(), tilt = 0;
+function setState(s, txt){ state = s; if(txt) stEl.textContent = txt; micBtn.classList.toggle('rec', s === 'listening');
+  sub.textContent = s === 'listening' ? 'بيسمعك' : (s === 'speaking' ? 'بيتكلم' : (s === 'thinking' ? 'بيفكر' : 'مكالمة صوت')); }
+function loop(){
+  const now = performance.now(), t = (now - t0) / 1000;
+  mouth += (mouthT - mouth) * 0.35; level += (levelT - level) * 0.18;
+  mouthT *= 0.88; levelT *= 0.9;
+  const W = cv.width, H = cv.height, cx = W / 2, cy = H / 2 + Math.sin(t * 1.1) * 3, R = W * 0.30;
+  ctx.clearRect(0, 0, W, H);
+  const glow = ctx.createRadialGradient(cx, cy, R * 0.5, cx, cy, R * 1.9);
+  glow.addColorStop(0, 'rgba(76,47,176,' + (0.30 + 0.45 * level) + ')');
+  glow.addColorStop(1, 'rgba(11,15,20,0)');
+  ctx.fillStyle = glow; ctx.fillRect(0, 0, W, H);
+  ctx.save(); ctx.translate(cx, cy); ctx.rotate(tilt);
+  ctx.beginPath(); ctx.arc(0, 0, R * 1.09, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(167,139,250,' + (0.35 + 0.5 * level) + ')'; ctx.lineWidth = 4 + 10 * level; ctx.stroke();
+  const skin = ctx.createLinearGradient(-R, -R, R, R);
+  skin.addColorStop(0, '#1b2440'); skin.addColorStop(1, '#2b1f4d');
+  ctx.beginPath(); ctx.ellipse(0, 0, R, R * 1.06, 0, 0, Math.PI * 2); ctx.fillStyle = skin; ctx.fill();
+  ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(120,150,255,.55)'; ctx.stroke();
+  ctx.beginPath(); ctx.ellipse(-R * 0.98, 0, R * 0.10, R * 0.16, 0, 0, Math.PI * 2); ctx.fillStyle = '#1b2440'; ctx.fill();
+  ctx.beginPath(); ctx.ellipse(R * 0.98, 0, R * 0.10, R * 0.16, 0, 0, Math.PI * 2); ctx.fill();
+  const by = -R * 0.18, ex = R * 0.34;
+  if(blink > 0){ blink -= 0.08; }
+  else if(Math.random() < 0.006){ blink = 1; }
+  const eyeH = R * 0.20 * (blink > 0 ? 0.12 : 1);
+  for(const sx of [-1, 1]){
+    ctx.beginPath(); ctx.ellipse(sx * ex, by, R * 0.15, eyeH, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#eef2ff'; ctx.fill();
+    if(blink <= 0){
+      const look = state === 'speaking' ? Math.sin(t * 2.2) * R * 0.03 : 0;
+      ctx.beginPath(); ctx.arc(sx * ex + look, by + R * 0.02, R * 0.075, 0, Math.PI * 2);
+      ctx.fillStyle = '#0b0f14'; ctx.fill();
+      ctx.beginPath(); ctx.arc(sx * ex + look - R * 0.02, by - R * 0.02, R * 0.022, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff'; ctx.fill();
+    }
+    ctx.beginPath(); ctx.moveTo(sx * ex - R * 0.17, by - R * 0.27);
+    ctx.quadraticCurveTo(sx * ex, by - R * 0.34 - (state === 'speaking' ? R * 0.03 : 0), sx * ex + R * 0.17, by - R * 0.27);
+    ctx.strokeStyle = 'rgba(200,215,255,.75)'; ctx.lineWidth = 5; ctx.lineCap = 'round'; ctx.stroke();
+  }
+  const my = R * 0.34, mh = R * 0.06 + mouth * R * 0.30, mw = R * 0.30 * (1 - mouth * 0.18);
+  ctx.beginPath(); ctx.ellipse(0, my, mw, mh, 0, 0, Math.PI * 2);
+  ctx.fillStyle = '#0b0f14'; ctx.fill();
+  ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(200,215,255,.6)'; ctx.stroke();
+  if(mouth > 0.05){
+    ctx.beginPath(); ctx.ellipse(0, my + mh * 0.35, mw * 0.6, mh * 0.35, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(220,120,160,.55)'; ctx.fill();
+  }
+  ctx.restore();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+let au = null, actx = null, analyser = null, data = null, srcNode = null;
+function audioEl(){
+  if(!au){
+    au = new Audio(); au.crossOrigin = 'anonymous'; au.preload = 'auto';
+    actx = new (window.AudioContext || window.webkitAudioContext)();
+    srcNode = actx.createMediaElementSource(au);
+    analyser = actx.createAnalyser(); analyser.fftSize = 512;
+    srcNode.connect(analyser); analyser.connect(actx.destination);
+    data = new Uint8Array(analyser.fftSize);
+    au.addEventListener('ended', ()=>{ if(!q.length){ setState('idle', 'اضغط الزرار واتكلم'); } });
+  }
+  return au;
+}
+let q = [];
+function playNext(){
+  const a = audioEl();
+  if(!q.length) return;
+  const item = q.shift(); a.src = item; a.play().catch(()=>{});
+  setState('speaking', 'برد عليك…');
+  const tick = setInterval(()=>{
+    if(!analyser || au.paused){ clearInterval(tick); return; }
+    analyser.getByteTimeDomainData(data);
+    let s = 0; for(let i = 0; i < data.length; i++){ const v = (data[i] - 128) / 128; s += v * v; }
+    mouthT = Math.min(1, Math.sqrt(s / data.length) * 6.5);
+  }, 33);
+  a.onended = ()=>{ clearInterval(tick); mouthT = 0; if(q.length) playNext(); else setState('idle', 'اضغط الزرار واتكلم'); };
+}
+function enqueue(src){ q.push(src); if(au && (au.ended || au.paused) && q.length === 1) playNext(); else if(!au) playNext(); }
+
+let rec = null, chunks = [], recording = false, micStream = null, micAnalyser = null, micData = null, micTick = null;
+function stopMicAnalyser(){ clearInterval(micTick); micTick = null; if(micStream){ micStream.getTracks().forEach(t=>t.stop()); micStream = null; } }
+async function startRec(){
+  try{
+    micStream = await navigator.mediaDevices.getUserMedia({audio:true});
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    const s = ac.createMediaStreamSource(micStream);
+    micAnalyser = ac.createAnalyser(); micAnalyser.fftSize = 256; s.connect(micAnalyser);
+    micData = new Uint8Array(micAnalyser.fftSize);
+    micTick = setInterval(()=>{ if(!micAnalyser) return; micAnalyser.getByteTimeDomainData(micData);
+      let v = 0; for(let i = 0; i < micData.length; i++){ const x = (micData[i] - 128) / 128; v += x * x; }
+      levelT = Math.min(1, Math.sqrt(v / micData.length) * 7); }, 60);
+    const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus'
+               : (MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : '');
+    rec = mime ? new MediaRecorder(micStream, {mimeType: mime}) : new MediaRecorder(micStream);
+    chunks = [];
+    rec.ondataavailable = e => { if(e.data && e.data.size) chunks.push(e.data); };
+    rec.onstop = ()=>{ stopMicAnalyser(); send(new Blob(chunks, {type: (rec && rec.mimeType) || 'audio/webm'})); };
+    rec.start(); recording = true; setState('listening', 'سامعك…'); hint.textContent = 'اضغط تاني عشان تبعتها';
+  }catch(err){
+    setState('idle', 'المتصفح مش سامح بالميكروفون');
+    hint.textContent = 'اسمح للميكروفون من إعدادات الموقع، أو ابعت تسجيل من جهازك';
+  }
+}
+function stopRec(){
+  if(!recording) return;
+  recording = false; try{ rec.stop(); }catch(e){}
+}
+micBtn.addEventListener('click', ()=>{
+  if(state === 'speaking'){ if(au) au.pause(); q = []; setState('idle', 'اضغط الزرار واتكلم'); return; }
+  if(state === 'thinking') return;
+  if(recording) stopRec(); else startRec();
+});
+pick.addEventListener('click', ()=>fileIn.click());
+fileIn.addEventListener('change', ()=>{ if(fileIn.files && fileIn.files[0]) send(fileIn.files[0]); });
+
+async function send(blob){
+  if(!blob || blob.size < 1200){ setState('idle', 'التسجيل قصير أوي، جرب تاني'); return; }
+  q = []; mouthT = 0; repEl.textContent = ''; heardEl.textContent = '';
+  setState('thinking', 'بسمعك…');
+  const started = performance.now();
+  let firstAt = 0, note = '', reply = '', gotAudio = false;
+  try{
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let bin = ''; for(let i = 0; i < bytes.length; i += 0x8000){ bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); }
+    const r = await fetch('/app/voice/stream', {method:'POST', headers:{'Content-Type':'application/json','X-CSRF':csrf},
+      body: JSON.stringify({audio: btoa(bin), mime: blob.type || 'audio/webm'})});
+    if(!r.ok || !r.body) throw new Error('no-stream');
+    const rd = r.body.getReader(), dec = new TextDecoder();
+    let buf = '';
+    while(true){
+      const st = await rd.read(); if(st.done) break;
+      buf += dec.decode(st.value, {stream:true});
+      let i;
+      while((i = buf.indexOf(String.fromCharCode(10))) >= 0){
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        if(!line.trim()) continue;
+        let ev; try{ ev = JSON.parse(line); }catch(_){ continue; }
+        if(ev.t === 'transcript'){ heardEl.textContent = 'سمعتك: ' + (ev.text || ''); setState('thinking', 'بفكر…'); }
+        else if(ev.t === 'audio'){ if(!gotAudio){ gotAudio = true; firstAt = Math.round(performance.now() - started); } enqueue('data:' + (ev.mime || 'audio/ogg') + ';base64,' + ev.audio); }
+        else if(ev.t === 'state'){ if(ev.text) setState('thinking', ev.text); }
+        else if(ev.t === 'voice_note'){ note = ev.text || ''; }
+        else if(ev.t === 'reply'){ reply = ev.reply || ''; repEl.textContent = reply; }
+        else if(ev.t === 'error'){ repEl.textContent = ev.voice_error || ev.error || 'مش عارف أرد دلوقتي.'; }
+      }
+    }
+  }catch(err){ repEl.textContent = 'الشبكة وقعت. جرب تاني.'; }
+  if(!gotAudio){ if(!repEl.textContent) repEl.textContent = 'مش عارف أرد دلوقتي.'; setState('idle', 'اضغط الزرار واتكلم'); }
+  else { hint.textContent = (note ? note + ' · ' : '') + 'أول صوت بعد ' + (firstAt / 1000).toFixed(1) + ' ث'; }
+}
+setState('idle', 'اضغط الزرار واتكلم');
+</script></body></html>"""
+    return body.replace("__CSRF__", csrf_token())
 
 
 def dash(user, msg="", err="", tok=None):
@@ -2143,6 +2352,13 @@ def _handle(h, method, path, raw):
             return True
         tok = csrf_token()
         _respond(h, 200, dash(u, tok=tok), set_cookies=[_cookie(CSRF, tok, 86400, http_only=False)])
+        return True
+
+    if method == "GET" and path == "/app/call":
+        if not u:
+            _redirect(h, "/")
+            return True
+        _respond(h, 200, call_page(u))
         return True
 
     if method == "GET" and path == "/app/chat":
