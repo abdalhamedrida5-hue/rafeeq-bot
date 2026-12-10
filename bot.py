@@ -886,47 +886,8 @@ def answer_from_pages(q, hits, want_date=True, deadline=None):
         return ans.strip(), [(title or ptitle or link, link)]
     return "", []
 
-SOCIAL_HOSTS = ("facebook.com", "fb.com", "twitter.com", "x.com", "instagram.com",
-                "tiktok.com", "threads.net", "t.me", "reddit.com", "pinterest.")
-_SERP_CACHE = {}
-SERP_TTL = 900
-
-
-def _host(url):
-    try:
-        return urllib.parse.urlparse(url).netloc.replace("www.", "") or url[:40]
-    except Exception:
-        return str(url)[:40]
-
-
-def _social(url):
-    low = (url or "").lower()
-    return any(s in low for s in SOCIAL_HOSTS)
-
-
-def _price_quick(q, snips):
-    """لو المقتطف نفسه فيه رقم سعر بعملة، نجاوب على طول من غير كلمة موديل — أسرع مسار."""
-    hints = ("جنيه", "ج.م", "جنية", "EGP", "LE ", "ريال", "دولار", "درهم", "يورو", "$")
-    junk = ("http", "›", "view all", "read more", "|", "تسجيل الدخول", "كوكيز", "cookie", "menu", "الرئيسية")
-    for title, url, snip in snips:
-        if _social(url):
-            continue
-        text = re.sub(r"\s+", " ", snip or "")
-        for sent in re.split(r"(?<=[.!؟?])\s+|\n", text):
-            s2 = sent.strip()
-            if not (20 <= len(s2) <= 150):
-                continue
-            low = s2.lower()
-            if any(j in low for j in junk):
-                continue
-            if not re.search(r"\d", s2):
-                continue
-            if not any(h in s2 for h in hints):
-                continue
-            if not re.search(r"\d{1,3}([.,]\d+)?", s2):
-                continue
-            return s2, [(_host(url), url)]
-    return "", []
+_SKIP_HOSTS = ("duckduckgo.com", "bing.com", "microsoft.com", "mojeek.com", "brave.com",
+               "google.com", "startpage.com", "yandex", "searx", "javascript:")
 
 
 def _anchor_hits(raw, limit=6):
@@ -939,7 +900,7 @@ def _anchor_hits(raw, limit=6):
             continue
         url = html.unescape(h.group(1))
         low = url.lower()
-        if any(s in low for s in _SKIP_HOSTS) or _social(url):
+        if any(s in low for s in _SKIP_HOSTS):
             continue
         title = html.unescape(re.sub(r"<[^>]+>", " ", inner))
         title = re.sub(r"\s+", " ", title).strip()
@@ -1107,18 +1068,8 @@ def _serp_snippets(raw, limit=6):
 
 
 def brave_snippets(q, limit=6):
-    now = time.time()
-    hit = _SERP_CACHE.get(q)
-    if hit and now - hit[0] < SERP_TTL:
-        print("serp cache hit", len(hit[1]), flush=True)
-        return hit[1]
     raw = http_get("https://search.brave.com/search?q=" + urllib.parse.quote(q), timeout=5, limit=700000)
     got = _serp_snippets(raw, limit)
-    if got:
-        if len(_SERP_CACHE) > 200:
-            for k in list(_SERP_CACHE.keys())[:50]:
-                _SERP_CACHE.pop(k, None)
-        _SERP_CACHE[q] = (now, got)
     print("serp snippets", len(got), flush=True)
     return got
 
@@ -1130,13 +1081,13 @@ def answer_from_snippets(q, hits, deadline=None):
     blocks = []
     srcs = []
     for title, link, snip in hits[:5]:
-        blocks.append("[" + _host(link) + "] " + str(link) + "\n" + snip)
-        srcs.append((_host(link), link))
+        blocks.append("[" + str(title)[:80] + "] " + str(link) + "\n" + snip)
+        srcs.append((title, link))
     text = "\n\n".join(blocks)[:5000]
     prompt = ("السؤال: " + q + "\n\nمقتطفات من نتايج بحث حديثة:\n" + text
               + "\n\n---\nلو المقتطفات مش فيها الرقم أو المعلومة اللي السؤال بيسأل عنها اكتب كلمة واحدة بس: مفيش رقم.\n"
-              "غير كده اكتب سطر واحد بالعامية المصرية فيه الرقم/المعلومة بس، "
-              "من غير ما تكتب اسم أي موقع أو مصدر جوه السطر، ومن غير مقدمة ومن غير أي كلام زيادة.")
+              "غير كده اكتب سطر واحد بالعامية المصرية فيه الرقم/المعلومة وبعده المصدر بين قوسين، "
+              "من غير مقدمة ومن غير أي كلام زيادة.")
     try:
         ans = ask_once("انت بتستخرج رقم أو معلومة من مقتطفات بحث وبتجاوب بالعامية المصرية في سطر واحد.",
                        prompt, 0.2, 220)
@@ -1158,28 +1109,21 @@ def search_web(q):
     if ans:
         print("search fx out", ans[:60], flush=True)
         return ans, srcs
-    t0 = time.time()
-    try:
-        snips = brave_snippets(q, 5)
-    except Exception as e:
-        print("serp snippets error", type(e).__name__, str(e)[:60], flush=True)
-        snips = []
-    hits = [(t, u) for t, u, _s in snips]
-    if snips:
-        ans, srcs = _price_quick(q, snips)
-        if ans:
-            print("search quick out", round(time.time() - t0, 2), len(ans), flush=True)
-            return ans, srcs
-        ans, srcs = answer_from_snippets(q, snips, deadline=time.time() + 5.0)
-        if ans:
-            print("search snippets out", round(time.time() - t0, 2), len(ans), flush=True)
-            return ans, srcs
-    if not hits:
-        hits, used = free_search_parallel(q, 3.0)
+    hits, used = free_search_parallel(q, 3.0)
     if hits:
+        try:
+            snips = brave_snippets(q, 5)
+        except Exception as e:
+            print("serp snippets error", type(e).__name__, str(e)[:60], flush=True)
+            snips = []
+        if snips:
+            ans, srcs = answer_from_snippets(q, snips, deadline=time.time() + 8.0)
+            if ans:
+                print("search snippets out", len(ans), flush=True)
+                return ans, srcs
         ans, srcs = answer_from_pages(q, hits, deadline=time.time() + 6.0)
         if ans:
-            print("search pages out", round(time.time() - t0, 2), len(ans), flush=True)
+            print("search pages out", len(ans), flush=True)
             return ans, srcs
     body = {"contents": [{"role": "user", "parts": [{"text": q}]}],
             "tools": [{"google_search": {}}],
