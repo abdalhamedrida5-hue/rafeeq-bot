@@ -1097,20 +1097,24 @@ def brave_snippets(q, limit=6):
 
 
 def answer_from_snippets(q, hits, deadline=None):
-    """إجابة من مقتطفات نتايج البحث نفسها — من غير ما نفتح صفحات (أسرع وبلا حجب 429)."""
+    """إجابة من مقتطفات نتايج البحث نفسها. المصدر هو الصفحة اللي الرقم طالع منها فعلًا، ومفيش سوشيال."""
     if deadline and time.time() > deadline:
         return "", []
+    hits = [h for h in hits if not _is_social(h[1])][:5]
+    if not hits:
+        return "", []
     blocks = []
-    srcs = []
-    for title, link, snip in hits[:5]:
-        blocks.append("[" + str(title)[:80] + "] " + str(link) + "\n" + snip)
-        srcs.append((title, link))
+    for i, (title, link, snip) in enumerate(hits, 1):
+        blocks.append("#" + str(i) + " [" + str(title)[:80] + "]\n" + snip)
     text = "\n\n".join(blocks)[:5000]
     prompt = ("السؤال: " + q + "\n\nمقتطفات من نتايج بحث حديثة:\n" + text
               + "\n\n---\nلو المقتطفات مش فيها الرقم أو المعلومة اللي السؤال بيسأل عنها اكتب كلمة واحدة بس: مفيش رقم.\n"
-              "غير كده اكتب سطر واحد بالعامية المصرية فيه الرقم/المعلومة وبعده المصدر بين قوسين، "
-              "من غير مقدمة ومن غير أي كلام زيادة.")
+              "غير كده اكتب سطر واحد بالعامية المصرية فيه الرقم/المعلومة من غير ما تذكر اسم أي موقع، "
+              "وفي آخر السطر اكتب رقم المقتطف اللي خدت منه بالشكل ده: #2")
     try:
+        ans = ask_once("انت بتستخرج رقم أو معلومة من مقتطفات بحث وبتجاوب بالعامية المصرية في سطر واحد.",
+                       prompt, 0.2, 220, 5)
+    except TypeError:
         ans = ask_once("انت بتستخرج رقم أو معلومة من مقتطفات بحث وبتجاوب بالعامية المصرية في سطر واحد.",
                        prompt, 0.2, 220)
     except Exception as e:
@@ -1121,7 +1125,13 @@ def answer_from_snippets(q, hits, deadline=None):
     if "مفيش رقم" in ans:
         print("snippets no number", flush=True)
         return "", []
-    return ans.strip(), srcs
+    m = re.search(r"#\s*(\d)\s*$", ans.strip())
+    if not m or not (1 <= int(m.group(1)) <= len(hits)):
+        print("snippets no source index", flush=True)
+        return "", []
+    h = hits[int(m.group(1)) - 1]
+    ans = re.sub(r"\s*#\s*\d\s*$", "", ans.strip()).strip()
+    return ans, [(h[0], h[1])]
 
 
 def search_web(q):
