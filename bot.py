@@ -883,14 +883,77 @@ def answer_from_pages(q, hits, want_date=True):
         return ans.strip(), [(title or ptitle or link, link)]
     return "", []
 
+_SKIP_HOSTS = ("duckduckgo.com", "bing.com", "microsoft.com", "mojeek.com", "brave.com",
+               "google.com", "startpage.com", "yandex", "searx", "javascript:")
+
+
+def _anchor_hits(raw, limit=6):
+    """يطلع لينكات نتايج حقيقية من صفحة HTML بحث، من غير ما نعتمد على شكل الموقع بالظبط."""
+    out = []
+    for m in re.finditer(r"<a\b([^>]*)>(.*?)</a>", raw, re.S | re.I):
+        tag, inner = m.group(1), m.group(2)
+        h = re.search(r'href="(https?://[^"]+)"', tag)
+        if not h:
+            continue
+        url = html.unescape(h.group(1))
+        low = url.lower()
+        if any(s in low for s in _SKIP_HOSTS):
+            continue
+        title = html.unescape(re.sub(r"<[^>]+>", " ", inner))
+        title = re.sub(r"\s+", " ", title).strip()
+        if len(title) < 12:
+            continue
+        if url in [x[1] for x in out]:
+            continue
+        out.append((title[:90], url))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def ddg_lite(q, limit=6):
+    raw = http_get("https://lite.duckduckgo.com/lite/?q=" + urllib.parse.quote(q), timeout=20, limit=400000)
+    return _anchor_hits(raw, limit)
+
+
+def bing_html(q, limit=6):
+    raw = http_get("https://www.bing.com/search?setlang=ar&q=" + urllib.parse.quote(q), timeout=20, limit=600000)
+    return _anchor_hits(raw, limit)
+
+
+def mojeek_html(q, limit=6):
+    raw = http_get("https://www.mojeek.com/search?q=" + urllib.parse.quote(q), timeout=20, limit=400000)
+    return _anchor_hits(raw, limit)
+
+
+def brave_html(q, limit=6):
+    raw = http_get("https://search.brave.com/search?q=" + urllib.parse.quote(q), timeout=20, limit=600000)
+    return _anchor_hits(raw, limit)
+
+
+FREE_PROVIDERS = (("ddg-lite", ddg_lite), ("bing", bing_html), ("mojeek", mojeek_html),
+                  ("brave", brave_html), ("ddg-html", ddg_html))
+
+
+def free_search(q):
+    """أول مزوّد بحث مجاني بيرجّع نتايج فعلية — مع تسجيل مين اللي نجح ومين اللي فشل."""
+    for name, fn in FREE_PROVIDERS:
+        try:
+            hits = fn(q)
+        except Exception as e:
+            print("free search", name, "error", type(e).__name__, str(e)[:70], flush=True)
+            hits = []
+        print("free search", name, len(hits), flush=True)
+        if hits:
+            return hits, name
+    return [], ""
+
 def search_web(q):
     """Fresh answer with sources: Gemini grounding first, DuckDuckGo as fallback."""
-    # ١) البحث المجاني الشغال: DuckDuckGo HTML + قراءة الصفحة (بمصدر وتاريخ)
-    try:
-        hits = ddg_html(q)
-    except Exception as e:
-        print("ddg html fail", type(e).__name__, flush=True)
-        hits = []
+    # ١) البحث المجاني الشغال: أول مزوّد بيرجّع نتايج + قراءة الصفحة (بمصدر وتاريخ)
+    hits, used = free_search(q)
+    if hits:
+        print("search provider", used, len(hits), flush=True)
     if hits:
         ans, srcs = answer_from_pages(q, hits)
         if ans:
