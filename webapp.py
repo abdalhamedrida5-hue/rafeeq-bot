@@ -136,43 +136,64 @@ def _db():
     )
 
 
-_TL = threading.local()
+_POOL = []
+_POOL_LOCK = threading.Lock()
+_POOL_MAX = 4
 
 
-def _conn():
-    c = getattr(_TL, "c", None)
-    if c is not None:
+def _take():
+    with _POOL_LOCK:
+        if _POOL:
+            return _POOL.pop()
+    c = _db()
+    try:
+        c.autocommit = True
+    except Exception:
+        pass
+    return c
+
+
+def _give(c):
+    with _POOL_LOCK:
+        if len(_POOL) < _POOL_MAX:
+            _POOL.append(c)
+            return
+    try:
+        c.close()
+    except Exception:
+        pass
+
+
+def _is_conn_err(e):
+    n = type(e).__name__
+    return n in ("InterfaceError", "OperationalError", "OSError", "ConnectionResetError",
+                 "BrokenPipeError", "ConnectionAbortedError", "TimeoutError", "socket.timeout")
+
+
+def q(sql, params=()):
+    """اتصال من pool، autocommit (من غير رحلة commit)، وإعادة محاولة مرة لو الاتصال مات."""
+    _t0 = time.time()
+    last = None
+    for attempt in range(2):
+        c = _take()
+        cur = None
         try:
             cur = c.cursor()
-            cur.execute("SELECT 1")
+            cur.execute(sql, params)
+            rows = [list(r) for r in cur.fetchall()] if cur.description else []
             cur.close()
-            return c
-        except Exception:
+            _give(c)
+            print("TIMING db", round(time.time() - _t0, 2), "try", attempt, "|", " ".join(sql.split())[:40], flush=True)
+            return rows
+        except Exception as e:
+            last = e
             try:
                 c.close()
             except Exception:
                 pass
-            _TL.c = None
-    c = _db()
-    _TL.c = c
-    return c
-
-
-def q(sql, params=()):
-    _t0 = time.time()
-    c = _conn()
-    _t1 = time.time()
-    cur = c.cursor()
-    try:
-        cur.execute(sql, params)
-        rows = [list(r) for r in cur.fetchall()] if cur.description else []
-        _t2 = time.time()
-        c.commit()
-        print("TIMING db conn", round(_t1 - _t0, 2), "exec", round(_t2 - _t1, 2), "commit", round(time.time() - _t2, 2),
-              "|", " ".join(sql.split())[:40], flush=True)
-        return rows
-    finally:
-        cur.close()
+            if not _is_conn_err(e):
+                raise
+    raise last
 
 
 def q1(sql, params=()):
@@ -2237,12 +2258,14 @@ def chat_answer(u, text, mode="text"):
         print("chat error", type(e).__name__, str(e)[:160], flush=True)
         reply = "مش عارف أرد دلوقتي. جرب تاني بعد لحظة."
     reply = (reply or "").strip()[:4000]
-    try:
-        q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'user',%s)", (u["id"], text))
-        q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'assistant',%s)", (u["id"], reply))
-    except Exception:
-        pass
-    log_event(u["id"], "chat", text[:120])
+    def _persist(uid=u["id"], t=text, r=reply):
+        try:
+            q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'user',%s)", (uid, t))
+            q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'assistant',%s)", (uid, r))
+        except Exception:
+            pass
+        log_event(uid, "chat", t[:120])
+    threading.Thread(target=_persist, daemon=True).start()
     print("TIMING chat_total", round(time.time() - _tc, 2), "mode", mode, flush=True)
     return {"reply": reply}
 
