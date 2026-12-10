@@ -789,7 +789,7 @@ def ask_once(system, prompt, temperature=0.4, max_tokens=900, budget=0):
             break
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
         try:
-            d = call(url, body, timeout=(max(2, int(_end - time.time())) if _end else 90))
+            d = call(url, body, timeout=(max(2, int(_end - time.time())) if _end else 10))
             _parts = (d["candidates"][0].get("content") or {}).get("parts") or []
             reply = "".join((_p.get("text") or "") for _p in _parts).strip()
             if len(reply) > 1:
