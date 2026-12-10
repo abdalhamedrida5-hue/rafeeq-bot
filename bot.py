@@ -1166,6 +1166,7 @@ def search_web(q):
                 web = ch.get("web") or {}
                 if web.get("uri"):
                     srcs.append((web.get("title") or web["uri"], web["uri"]))
+            srcs = [x for x in srcs if not _is_social(x[1])]
             if reply:
                 print("search out", model, len(reply), len(srcs), flush=True)
                 return reply, srcs
