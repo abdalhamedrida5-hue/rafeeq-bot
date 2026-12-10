@@ -1707,6 +1707,8 @@ def _web_answer(text, voice=False):
         return ""
     if not reply:
         return ""
+    reply = re.sub(r"\[([^\]]*)\]\((https?://[^)]*)\)", r"\1", reply)
+    reply = re.sub(r"https?://\S{60,}", "", reply)
     lines = [ln.strip() for ln in re.sub(r"\r", "", reply).split("\n") if ln.strip()]
     keep = lines[:(2 if voice else 3)]
     out = "\n".join(keep).strip()
@@ -2144,7 +2146,9 @@ def voice_stream(h, u, js, gender):
     pool = _cf.ThreadPoolExecutor(max_workers=3)
     text_q = _queue.Queue()
 
+    _tw = time.time()
     _web = _web_answer(text, voice=True) if _needs_web(text) else ""
+    print("TIMING voice stt", stt_ms, "gate+web", int((time.time() - _tw) * 1000), flush=True)
 
     def _pump():
         try:
@@ -2212,12 +2216,14 @@ def voice_stream(h, u, js, gender):
     pool.shutdown(wait=False)
     reply = "".join(said).strip()
     if reply:
-        try:
-            q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'user',%s)", (u["id"], text))
-            q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'assistant',%s)", (u["id"], reply))
-        except Exception:
-            pass
-        log_event(u["id"], "chat", text[:120])
+        def _persist_v(uid=u["id"], t=text, r=reply):
+            try:
+                q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'user',%s)", (uid, t))
+                q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'assistant',%s)", (uid, r))
+            except Exception:
+                pass
+            log_event(uid, "chat", t[:120])
+        threading.Thread(target=_persist_v, daemon=True).start()
     if not sent_any:
         _nd(h, {"t": "error", "voice_error": "الصوت مش راضي يشتغل دلوقتي. جرب تاني بعد لحظة، أو اكتب سؤالك."})
         print("voice stream all tts failed", failed, flush=True)
