@@ -489,5 +489,21 @@ class SayableTests(unittest.TestCase):
         self.assertIn("ممنوع عرض مساعدة في الآخر", p)
 
 
+class SearchFirstTests(unittest.TestCase):
+    """أسئلة السعر/المواصفات لازم تروح للبحث قبل الرد."""
+
+    def test_price_and_specs_go_to_search(self):
+        for q in ("سعر البطاطس كام النهاردة", "سعر الدولار", "مواصفات ايفون 17", "أفضل برنامج باك أب"):
+            self.assertTrue(W._needs_web(q), q)
+
+    def test_howto_does_not_go_to_search(self):
+        for q in ("ازاي اعمل فلاش للجهاز", "اعمل ايه لو الشاشة سودا"):
+            self.assertFalse(W._needs_web(q), q)
+
+    def test_prompt_forbids_asking_permission_or_chaining_questions(self):
+        p = W.chat_system({"email": "a@b.c", "name": "x"}, "voice")
+        self.assertIn("ممنوع تسأل إذن قبل البحث", p)
+        self.assertIn("ممنوع سلسلة أسئلة", p)
+
 if __name__ == "__main__":
     unittest.main()
