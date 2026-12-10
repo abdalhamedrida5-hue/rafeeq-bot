@@ -1637,10 +1637,18 @@ VOICE_STYLE = (
 )
 
 
+REPLY_RULES = (
+    "قواعد الرد: أول سطر هو الإجابة نفسها، من غير أي مقدمة ولا تمهيد ولا إعادة للسؤال. "
+    "ممنوع «هنا بعض النقاط» و«خلينا نشوف» و«أكيد» و«بالتأكيد» و«ممكن» لما الإجابة معروفة. "
+    "ممنوع عرض مساعدة في الآخر («لو محتاج حاجة قولّي») ولا سؤال زيادة إلا لو محتاج معلومة ناقصة فعلاً. "
+    "لو الحل أمر أو خطوة، اكتب الأمر أو الخطوة على طول. "
+    "كل كلمة لازم تضيف معلومة: اختصر لأقصى درجة من غير ما تخسر المعلومة، وقول الحقيقة بصراحة لو مش متأكد بدل ما تلف وتدور."
+)
+
 def chat_system(u, mode="text"):
     """سياق المحادثة حسب هوية المتحدث ونوع الرسالة (نص/صوت)."""
     base = OWNER_SYSTEM if owner_only(u) else CUSTOMER_SYSTEM
-    return base + "\n" + EGYPTIAN_STYLE + (("\n" + VOICE_STYLE) if mode == "voice" else "")
+    return base + "\n" + EGYPTIAN_STYLE + "\n" + REPLY_RULES + (("\n" + VOICE_STYLE) if mode == "voice" else "")
 
 # ===== الصوت: فهم الرسائل الصوتية + الرد بصوت مصري =====
 # نفس الأصوات المصرية المستخدمة في بوت تليجرام: سلمى (ست) وشاكر (راجل).
@@ -1687,8 +1695,108 @@ def for_voice(text):
     t = re.sub(r"^\s*[-•]\s*", "", t, flags=re.M)
     t = re.sub(r"\s*\n+\s*", "، ", t)
     t = re.sub(r"\s{2,}", " ", t)
-    return t.strip(" ،.,")
+    return sayable(t.strip(" ،.,"))
 
+
+# ===== النطق: تحويل النص لكلام يتقال صح (مصري) قبل ما يوصل للـTTS =====
+_TECH_SAY = [
+    (r"\bIMEI2\b", "آي إم إي آي تو"),
+    (r"\bIMEI\b", "آي إم إي آي"),
+    (r"\bfastboot\b", "فاست بوت"),
+    (r"\bbootloader\b", "بوت لودر"),
+    (r"\brecovery\b", "ريكفري"),
+    (r"\bfirmware\b", "فيرموير"),
+    (r"\bflash(ing)?\b", "فلاش"),
+    (r"\bbackup\b", "باك أب"),
+    (r"\brestore\b", "ريستور"),
+    (r"\bhard reset\b", "هارد ريست"),
+    (r"\bfactory reset\b", "فاكتوري ريست"),
+    (r"\broot\b", "روت"),
+    (r"\bOTA\b", "أو تي إيه"),
+    (r"\bFRP\b", "إف آر بي"),
+    (r"\bMDM\b", "إم دي إم"),
+    (r"\bAPK\b", "إيه بي كيه"),
+    (r"\bSDK\b", "إس دي كيه"),
+    (r"\bUSB\b", "يو إس بي"),
+    (r"\bSIM\b", "سيم"),
+    (r"\bWi-?Fi\b", "واي فاي"),
+    (r"\bADB\b", "إيه دي بي"),
+    (r"\bPC\b", "بي سي"),
+    (r"\bGPU\b", "جي بي يو"),
+    (r"\bCPU\b", "سي بي يو"),
+    (r"\bRAM\b", "رام"),
+    (r"\bROM\b", "روم"),
+    (r"\bOS\b", "أو إس"),
+    (r"\bEFS\b", "إي إف إس"),
+    (r"\bTWRP\b", "تو آر بي"),
+    (r"\bMagisk\b", "ماجيسك"),
+    (r"\bQualcomm\b", "كوالكوم"),
+    (r"\bSamsung\b", "سامسونج"),
+    (r"\bAndroid\b", "أندرويد"),
+    (r"\biPhone\b", "آيفون"),
+    (r"\biOS\b", "آي أو إس"),
+    (r"\bGoogle\b", "جوجل"),
+    (r"\bTelegram\b", "تليجرام"),
+    (r"\bWhatsApp\b", "واتساب"),
+    (r"\bGitHub\b", "جيت هاب"),
+    (r"\bPython\b", "بايثون"),
+    (r"\bAPI\b", "إيه بي آي"),
+    (r"\bGPS\b", "جي بي إس"),
+    (r"\bNFC\b", "إن إف سي"),
+    (r"\bEDL\b", "إي دي إل"),
+    (r"\bUFS\b", "يو إف إس"),
+    (r"\beMMC\b", "إي إم إس سي"),
+    (r"\bEGP\b", "جنيه"),
+]
+_ONES = ["صفر", "واحد", "اتنين", "تلاتة", "أربعة", "خمسة", "ستة", "سبعة", "تمانية", "تسعة",
+         "عشرة", "حداشر", "اتناشر", "تلتاشر", "أربعتاشر", "خمستاشر", "ستاشر", "سبعتاشر",
+         "تمنتاشر", "تسعتاشر"]
+_TENS = ["", "", "عشرين", "تلاتين", "أربعين", "خمسين", "ستين", "سبعين", "تمانين", "تسعين"]
+_HUND = ["", "مية", "ميتين", "تلتمية", "أربعمية", "خمسمية", "ستمية", "سبعمية", "تمنمية", "تسعمية"]
+
+
+def _ar_num(n):
+    """رقم بالمصري اللي بيتقال (٠-٩٩٩٩)."""
+    try:
+        n = int(n)
+    except Exception:
+        return str(n)
+    if n < 0:
+        return "سالب " + _ar_num(-n)
+    if n < 20:
+        return _ONES[n]
+    if n < 100:
+        a, b = divmod(n, 10)
+        return (_ONES[b] + " و" + _TENS[a]) if b else _TENS[a]
+    if n < 1000:
+        a, b = divmod(n, 100)
+        head = _HUND[a]
+        return (head + " و" + _ar_num(b)) if b else head
+    if n < 10000:
+        a, b = divmod(n, 1000)
+        head = "ألف" if a == 1 else ("ألفين" if a == 2 else _ar_num(a) + " آلاف")
+        return (head + " و" + _ar_num(b)) if b else head
+    return " ".join(_ar_num(int(c)) for c in str(n))
+
+
+def sayable(text):
+    """النطق: المصطلح الإنجليزي والرقم يتكتبوا بالشكل اللي لازم يتقال بيه، مش بالشكل اللي بيتكتب."""
+    t = text or ""
+    for pat, rep in _TECH_SAY:
+        t = re.sub(pat, rep, t, flags=re.I)
+    t = t.replace("%", " في المية").replace("ج.م", " جنيه").replace("ج م", " جنيه")
+
+    def _num(m):
+        s = m.group(0)
+        if "." in s:
+            a, b = s.split(".", 1)
+            return _ar_num(a) + " فاصلة " + " ".join(_ar_num(c) for c in b)
+        if len(s) >= 5:
+            return " ".join(_ar_num(c) for c in s)
+        return _ar_num(s)
+
+    t = re.sub(r"\d+(?:\.\d+)?", _num, t)
+    return re.sub(r"\s{2,}", " ", t).strip()
 
 def _edge_mp3(text, voice, timeout=10):
     """توليد MP3 من edge-tts بمهلة — عشان المحاولة الواقفة ما تعلّقش الطلب."""
