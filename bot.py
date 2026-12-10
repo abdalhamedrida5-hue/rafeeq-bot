@@ -2480,8 +2480,10 @@ def stt(audio, mime="audio/ogg", deadline=0):
     """تفريغ صوتي. deadline بالثواني: أقصى وقت إجمالي للمحاولات عشان الطلب ما يعلّقش دقايق."""
     body = {"contents": [{"role": "user", "parts": [
         {"inlineData": {"mimeType": mime, "data": base64.b64encode(audio).decode()}},
-        {"text": "اكتب النص اللي في التسجيل الصوتي بالحرف من غير تعليق. لو مفيش كلام مفهوم اكتب: غير واضح"}]}],
-        "generationConfig": {"temperature": 0, "maxOutputTokens": 300}}
+        {"text": "اكتب النص اللي في التسجيل الصوتي بالحرف من غير تعليق. التسجيل غالبًا بالعامية المصرية عن موبايلات وصيانة وأسعار، "
+                 "وممكن فيه كلمات إنجليزي بتتقال بالنطق المصري زي: ريستارت، فاست بوت، بوت لودر، ريكفري، فيرموير، IMEI، ADB، باك أب، فلاش، سامسونج، آيفون، "
+                 "وأرقام وموديلات زي A55 أو S24. اكتب الأرقام بالأرقام. لو مفيش كلام مفهوم خالص اكتب: غير واضح"}]}],
+        "generationConfig": {"temperature": 0, "maxOutputTokens": 1200}}
     t_end = (time.time() + deadline) if deadline else 0
     stt_models = []
     for m in [VOICE_STT_MODEL, "gemini-3.8-flash", "gemini-flash-latest"] + list(MODELS):
