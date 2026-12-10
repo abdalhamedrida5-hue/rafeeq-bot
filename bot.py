@@ -978,14 +978,152 @@ def free_search_parallel(q, budget=3.0):
     print("free search parallel", used or "none", len(hits), flush=True)
     return hits, used
 
+PRICE_WORDS = ("سعر", "بكام", "كام", "أسعار", "اسعار", "تعريفة", "بقى بكام", "وصل كام")
+CURRENCY_WORDS = ("دولار", "يورو", "ريال", "درهم", "دينار", "استرليني", "جنية", "جنيه")
+FRESH_WORDS = ("النهارده", "النهاردة", "اليوم", "دلوقتي", "دلوقت", "حاليا", "حالياً", "لسه", "آخر", "اخر")
+NEWS_WORDS = ("أخبار", "اخبار", "نتيجة مباراة", "الطقس", "الجو")
+
+
+def _needs_web(t):
+    """السؤال محتاج بحث؟ (سعر/عملة/أخبار/حاجة بتتغير يوم بيوم)"""
+    s = (t or "").strip()
+    if len(s) > 300:
+        return False
+    low = s.lower()
+    has_price = any(w in s for w in PRICE_WORDS)
+    has_cur = any(w in s for w in CURRENCY_WORDS)
+    fresh = any(w in s for w in FRESH_WORDS)
+    news = any(w in s for w in NEWS_WORDS)
+    if news:
+        return True
+    if has_cur and (has_price or fresh or "بكام" in s or "كام" in s):
+        return True
+    if has_price and fresh:
+        return True
+    if has_price and any(w in s for w in ("آيفون", "ايفون", "iphone", "بطاطس", "لحمة", "فراخ", "بنزين", "دولار")):
+        return True
+    if low.startswith("/search") or s.startswith("ابحث") or s.startswith("بحث عن"):
+        return True
+    return False
+
+
+FX_ALIASES = {"دولار": "USD", "يورو": "EUR", "ريال": "SAR", "درهم": "AED",
+              "دينار": "KWD", "استرليني": "GBP", "dollar": "USD", "usd": "USD"}
+
+
+def fx_rate(q):
+    """سعر العملة من API مجاني بدون مفتاح — أسرع وأدق من قراءة صفحة."""
+    low = (q or "").lower()
+    code = None
+    for w, c in FX_ALIASES.items():
+        if w in low:
+            code = c
+            break
+    if not code:
+        return "", []
+    try:
+        raw = http_get("https://open.er-api.com/v6/latest/" + code, timeout=4, limit=200000)
+        d = json.loads(raw)
+        rate = (d.get("rates") or {}).get("EGP")
+        if not rate:
+            return "", []
+        when = (d.get("time_last_update_utc") or "")[:16]
+        val = round(float(rate), 2)
+        txt = f"{code} النهارده بـ {val} جنيه مصري"
+        if when:
+            txt += f" (تحديث {when})"
+        return txt, [("open.er-api.com", "https://open.er-api.com/v6/latest/" + code)]
+    except Exception as e:
+        print("fx error", type(e).__name__, str(e)[:60], flush=True)
+        return "", []
+
+
+def _serp_snippets(raw, limit=6):
+    """(عنوان، لينك، مقتطف) من صفحة نتايج بحث — المقتطف بيوفر قراءة الصفحة نفسها."""
+    marks = []
+    for m in re.finditer(r'<a\b[^>]*href="(https?://[^"]+)"[^>]*>(.*?)</a>', raw, re.S | re.I):
+        url = html.unescape(m.group(1))
+        low = url.lower()
+        if any(s in low for s in _SKIP_HOSTS):
+            continue
+        title = html.unescape(re.sub(r"<[^>]+>", " ", m.group(2)))
+        title = re.sub(r"\s+", " ", title).strip()
+        if len(title) < 12:
+            continue
+        if url in [x[0] for x in marks]:
+            continue
+        marks.append((url, title, m.end()))
+        if len(marks) >= limit * 3:
+            break
+    out = []
+    for i, (url, title, end) in enumerate(marks):
+        stop = marks[i + 1][2] if i + 1 < len(marks) else min(len(raw), end + 2500)
+        chunk = page_text(raw[end:stop])[:500]
+        if len(chunk) < 40:
+            continue
+        out.append((title[:90], url, chunk))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def brave_snippets(q, limit=6):
+    raw = http_get("https://search.brave.com/search?q=" + urllib.parse.quote(q), timeout=5, limit=700000)
+    got = _serp_snippets(raw, limit)
+    print("serp snippets", len(got), flush=True)
+    return got
+
+
+def answer_from_snippets(q, hits, deadline=None):
+    """إجابة من مقتطفات نتايج البحث نفسها — من غير ما نفتح صفحات (أسرع وبلا حجب 429)."""
+    if deadline and time.time() > deadline:
+        return "", []
+    blocks = []
+    srcs = []
+    for title, link, snip in hits[:5]:
+        blocks.append("[" + str(title)[:80] + "] " + str(link) + "\n" + snip)
+        srcs.append((title, link))
+    text = "\n\n".join(blocks)[:5000]
+    prompt = ("السؤال: " + q + "\n\nمقتطفات من نتايج بحث حديثة:\n" + text
+              + "\n\n---\nلو المقتطفات مش فيها الرقم أو المعلومة اللي السؤال بيسأل عنها اكتب كلمة واحدة بس: مفيش رقم.\n"
+              "غير كده اكتب سطر واحد بالعامية المصرية فيه الرقم/المعلومة وبعده المصدر بين قوسين، "
+              "من غير مقدمة ومن غير أي كلام زيادة.")
+    try:
+        ans = ask_once("انت بتستخرج رقم أو معلومة من مقتطفات بحث وبتجاوب بالعامية المصرية في سطر واحد.",
+                       prompt, 0.2, 220)
+    except Exception as e:
+        print("snippet extract error", type(e).__name__, flush=True)
+        return "", []
+    if not ans:
+        return "", []
+    if "مفيش رقم" in ans:
+        print("snippets no number", flush=True)
+        return "", []
+    return ans.strip(), srcs
+
+
 def search_web(q):
     """Fresh answer with sources: Gemini grounding first, DuckDuckGo as fallback."""
     # ١) البحث المجاني الشغال: أول مزوّد بيرجّع نتايج + قراءة الصفحة (بمصدر وتاريخ)
+    ans, srcs = fx_rate(q)
+    if ans:
+        print("search fx out", ans[:60], flush=True)
+        return ans, srcs
     hits, used = free_search_parallel(q, 3.0)
     if hits:
+        try:
+            snips = brave_snippets(q, 5)
+        except Exception as e:
+            print("serp snippets error", type(e).__name__, str(e)[:60], flush=True)
+            snips = []
+        if snips:
+            ans, srcs = answer_from_snippets(q, snips, deadline=time.time() + 8.0)
+            if ans:
+                print("search snippets out", len(ans), flush=True)
+                return ans, srcs
         ans, srcs = answer_from_pages(q, hits, deadline=time.time() + 6.0)
         if ans:
-            print("search ddg-html out", len(ans), flush=True)
+            print("search pages out", len(ans), flush=True)
             return ans, srcs
     body = {"contents": [{"role": "user", "parts": [{"text": q}]}],
             "tools": [{"google_search": {}}],
@@ -4365,7 +4503,8 @@ def handle(msg):
     urls = re.findall(r"https?://[^\s<>\"']{10,}", text)
     low_t = text.strip().lower()
     wants_search = (low_t.startswith("/search") or low_t.startswith("ابحث") or low_t.startswith("بحث عن")
-                    or "أحدث سعر" in text or "آخر الأخبار" in text or "اخر الاخبار" in text)
+                    or "أحدث سعر" in text or "آخر الأخبار" in text or "اخر الاخبار" in text
+                    or _needs_web(text))
     if (urls and len(text) < 500) or wants_search:
         if owner and str(chat_id) not in bindings:
             lcode, lsystem = "owner", SYSTEM_OWNER
