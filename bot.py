@@ -1166,7 +1166,7 @@ def search_web(q):
     for model in order:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
         try:
-            d = call(url, body, timeout=90)
+            d = call(url, body, timeout=6)
             cand = (d.get("candidates") or [{}])[0]
             parts = (cand.get("content") or {}).get("parts") or []
             reply = "".join(p.get("text", "") for p in parts).strip()

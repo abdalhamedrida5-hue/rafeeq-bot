@@ -2155,6 +2155,8 @@ def voice_stream(h, u, js, gender):
         try:
             if _web:
                 text_q.put(_web)
+            elif _needs_web(text):
+                text_q.put("ملقيتش مصدر موثوق دلوقتي للسعر ده. جرب كمان شوية.")
             else:
                 for delta in ask_stream(chat_system(u, "voice"), text, 0.4, 700):
                     text_q.put(delta)
@@ -2254,11 +2256,11 @@ def chat_answer(u, text, mode="text"):
         if _needs_web(text):
             reply = _web_answer(text, voice=(mode == "voice"))
             print("TIMING web_answer", round(time.time() - _tc, 2), flush=True)
-        if not reply and _ASK:
+        if not reply and _needs_web(text):
+            reply = ("ملقيتش مصدر موثوق دلوقتي للسعر ده، ومش هقولك رقم من الذاكرة. جرب تسألني كمان شوية أو قولي اسم الموقع اللي تثق فيه."
+                     if mode != "voice" else "ملقيتش مصدر موثوق دلوقتي للسعر ده. جرب كمان شوية.")
+        elif not reply and _ASK:
             reply = _ASK(chat_system(u, mode), text, 0.4, 700) or ""
-            if reply and _needs_web(text):
-                reply = reply.rstrip() + ("\nمفيش مصدر مؤكد دلوقتي، الرقم من معرفة الموديل — خده بحذر."
-                                          if mode != "voice" else " مفيش مصدر مؤكد دلوقتي.")
         elif not reply:
             reply = "المحرك مش متاح دلوقتي. جرب بعد شوية."
     except Exception as e:
