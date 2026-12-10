@@ -776,16 +776,20 @@ def fetch_page(url):
     LINK_CACHE[url] = (now, title, text)
     return title, text
 
-def ask_once(system, prompt, temperature=0.4, max_tokens=900):
-    """One-shot model call with no chat history."""
+def ask_once(system, prompt, temperature=0.4, max_tokens=900, budget=0):
+    """One-shot model call with no chat history. budget>0: أقصى ثواني إجمالية لكل المحاولات."""
+    _end = (time.time() + budget) if budget else 0
     body = {"system_instruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens}}
     order = ([GOOD["m"]] if GOOD["m"] else []) + [m for m in MODELS if m != GOOD["m"]]
     for model in order:
+        if _end and time.time() >= _end:
+            print("once budget hit", flush=True)
+            break
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
         try:
-            d = call(url, body, timeout=90)
+            d = call(url, body, timeout=(max(2, int(_end - time.time())) if _end else 90))
             _parts = (d["candidates"][0].get("content") or {}).get("parts") or []
             reply = "".join((_p.get("text") or "") for _p in _parts).strip()
             if len(reply) > 1:
@@ -860,9 +864,19 @@ def ddg_html(q, limit=6):
     return out
 
 
+_SOCIAL = ("facebook.com", "fb.com", "twitter.com", "x.com", "instagram.com", "tiktok.com",
+           "threads.net", "t.me", "reddit.com", "pinterest.", "youtube.com", "youtu.be")
+
+
+def _is_social(url):
+    low = (url or "").lower()
+    return any(h in low for h in _SOCIAL)
+
+
 def answer_from_pages(q, hits, want_date=True, deadline=None):
     """يقرا أول صفحتين من نتايج البحث ويطلع إجابة برقم وتاريخ ومصدر — بمهلة صارمة."""
-    for title, link in hits[:2]:
+    _hits = [h for h in hits if not _is_social(h[1])]
+    for title, link in _hits[:2]:
         if deadline and time.time() > deadline:
             print("pages deadline hit", flush=True)
             break
@@ -879,7 +893,7 @@ def answer_from_pages(q, hits, want_date=True, deadline=None):
                   "وبعدها التاريخ اللي في الصفحة لو مذكور (زي: بتاريخ 10 ديسمبر 2026). "
                   "ممنوع مقدمة وممنوع سؤال وممنوع أي كلام زيادة. لو مفيش رقم واضح اكتب: مفيش رقم.")
         try:
-            ans = ask_once("انت بتقرا صفحة ويب وبتجاوب سؤال بالعامية المصرية من غير أي زيادة.", prompt, 0.2, 300)
+            ans = ask_once("انت بتقرا صفحة ويب وبتجاوب سؤال بالعامية المصرية من غير أي زيادة.", prompt, 0.2, 300, budget=5)
         except Exception as e:
             print("extract error", type(e).__name__, flush=True)
             ans = None
