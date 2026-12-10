@@ -555,8 +555,16 @@ def client_for(chat_id):
 
 def call(url, payload, timeout=60):
     req = urllib.request.Request(url, json.dumps(payload).encode(), {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read())
+    _t = time.time()
+    _m = re.search(r"/models/([^:?]+)", url)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            out = json.loads(r.read())
+        print("TIMING model", _m.group(1) if _m else "?", round(time.time() - _t, 2), flush=True)
+        return out
+    except Exception as e:
+        print("TIMING model", _m.group(1) if _m else "?", round(time.time() - _t, 2), "ERR", type(e).__name__, flush=True)
+        raise
 
 def _gen(url, body):
     """نداء توليد مع تفضيل إيقاف التفكير؛ لو الموديل رفض الإعداد يرجع للعادي."""
@@ -1104,8 +1112,10 @@ def answer_from_snippets(q, hits, deadline=None):
 
 def search_web(q):
     """Fresh answer with sources: Gemini grounding first, DuckDuckGo as fallback."""
+    _tsw = time.time()
     # ١) البحث المجاني الشغال: أول مزوّد بيرجّع نتايج + قراءة الصفحة (بمصدر وتاريخ)
     ans, srcs = fx_rate(q)
+    print("TIMING fx", round(time.time() - _tsw, 2), bool(ans), flush=True)
     if ans:
         print("search fx out", ans[:60], flush=True)
         return ans, srcs
