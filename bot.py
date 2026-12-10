@@ -816,11 +816,21 @@ def ddg_search(q, limit=5):
             print("wiki search error", type(e).__name__, flush=True)
     return out[:limit]
 
+_REC_WORDS = ("أفضل", "افضل", "أحسن", "احسن", "أنصح", "انصح", "أرخص", "ارخص", "أغلى", "اغلى",
+              "مقارنة", "مقارنه", "مقارن", "ولا", "أختار", "اختار")
+
+
+def _is_recommendation(q):
+    """أسئلة التوصية/المقارنة مينفعش يتجاوب عليها من صفحة واحدة عشوائية."""
+    t = (q or "")
+    return any(w in t for w in _REC_WORDS)
+
+
 def search_web(q):
     """Fresh answer with sources: Gemini grounding first, DuckDuckGo as fallback."""
     body = {"contents": [{"role": "user", "parts": [{"text": q}]}],
             "tools": [{"google_search": {}}],
-            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 900}}
+            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1400}}
     order = ([GOOD["m"]] if GOOD["m"] else []) + [m for m in MODELS if m != GOOD["m"]]
     for model in order:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
@@ -829,6 +839,7 @@ def search_web(q):
             cand = (d.get("candidates") or [{}])[0]
             parts = (cand.get("content") or {}).get("parts") or []
             reply = "".join(p.get("text", "") for p in parts).strip()
+            print("search finish", model, cand.get("finishReason"), len(reply), reply[-40:].replace("\n", " "), flush=True)
             srcs = []
             for ch in ((cand.get("groundingMetadata") or {}).get("groundingChunks") or []):
                 web = ch.get("web") or {}
@@ -841,6 +852,9 @@ def search_web(q):
             print("search", model, "HTTP", e.code, flush=True)
         except Exception as e:
             print("search", model, type(e).__name__, flush=True)
+    if _is_recommendation(q):
+        print("search skip fallback (recommendation)", flush=True)
+        return "", []
     try:
         hits = ddg_search(q)
     except Exception as e:
@@ -859,7 +873,11 @@ def search_web(q):
             continue
         answer = ask_once("انت مساعد بيجاوب بالعامية المصرية بمصدر واضح.",
                           "ده نص صفحة (" + link + "):\n\n" + body + "\n\n---\nسؤال المستخدم: " + q
-                          + "\n\nجاوب من النص في حدود ٥ سطور، واذكر المصدر في الآخر: " + link, 0.3, 700)
+                          + "\n\nلو الصفحة دي مش عن نفس الموضوع اللي بيسأل عنه المستخدم، اكتب كلمة واحدة بس: غير-متعلق. "
+                          + "غير كده جاوب من النص في حدود ٥ سطور، واذكر المصدر في الآخر: " + link, 0.3, 700)
+        if answer and "غير-متعلق" in answer:
+            print("fallback page irrelevant", link[:60], flush=True)
+            continue
         if answer and len(answer) > 60:
             low_a = answer.lower()
             if not any(bad in answer for bad in ("مفيش فيه", "لا يوجد", "مش موجود", "مفيش أي معلومات", "لا يحتوي")):
