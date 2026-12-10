@@ -1707,7 +1707,8 @@ def _web_answer(text, voice=False):
         return ""
     if not reply:
         return ""
-    reply = re.sub(r"\[([^\]]*)\]\((https?://[^)]*)\)", r"\1", reply)
+    reply = re.sub(r"\[([^\]]*)\]\([^\s)]*\)?", r"\1", reply)
+    reply = re.sub(r"\(\s*\)", "", reply)
     reply = re.sub(r"https?://\S{60,}", "", reply)
     lines = [ln.strip() for ln in re.sub(r"\r", "", reply).split("\n") if ln.strip()]
     keep = lines[:(2 if voice else 3)]
