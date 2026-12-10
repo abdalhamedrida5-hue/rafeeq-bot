@@ -1113,7 +1113,7 @@ def answer_from_snippets(q, hits, deadline=None):
               "وفي آخر السطر اكتب رقم المقتطف اللي خدت منه بالشكل ده: #2")
     try:
         ans = ask_once("انت بتستخرج رقم أو معلومة من مقتطفات بحث وبتجاوب بالعامية المصرية في سطر واحد.",
-                       prompt, 0.2, 220, 5)
+                       prompt, 0.2, 220, 4)
     except TypeError:
         ans = ask_once("انت بتستخرج رقم أو معلومة من مقتطفات بحث وبتجاوب بالعامية المصرية في سطر واحد.",
                        prompt, 0.2, 220)
@@ -1134,6 +1134,50 @@ def answer_from_snippets(q, hits, deadline=None):
     return ans, [(h[0], h[1])]
 
 
+SEARX_HOSTS = ("searx.be", "search.sapti.me", "searx.tiekoetter.com", "priv.au", "search.ononoki.org",
+               "paulgo.io", "search.inetol.net", "searx.oloke.xyz", "opnxng.com", "searxng.site",
+               "search.projectsegfau.lt", "searx.foss.family")
+
+
+def _searx_one(host, q):
+    raw = http_get("https://" + host + "/search?format=json&language=ar&q=" + urllib.parse.quote(q), timeout=3, limit=400000)
+    d = json.loads(raw)
+    out = []
+    for r in (d.get("results") or []):
+        u = r.get("url") or ""
+        c = re.sub(r"\s+", " ", r.get("content") or "").strip()
+        if u.startswith("http") and len(c) >= 40 and not any(x in u.lower() for x in _SKIP_HOSTS):
+            out.append(((r.get("title") or u)[:90], u, c[:500]))
+        if len(out) >= 6:
+            break
+    return out
+
+
+def searx_snippets(q, budget=3.0):
+    """بحث SearXNG عام بدون مفتاح: كل المثيلات بالتوازي وأول واحد يرجّع نتايج يكسب."""
+    import concurrent.futures as _cf
+    ex = _cf.ThreadPoolExecutor(max_workers=len(SEARX_HOSTS))
+    futs = {ex.submit(_searx_one, h, q): h for h in SEARX_HOSTS}
+    got, used, errs = [], "", []
+    try:
+        for fut in _cf.as_completed(futs, timeout=budget):
+            h = futs[fut]
+            try:
+                r = fut.result()
+            except Exception as e:
+                errs.append(h + ":" + type(e).__name__)
+                continue
+            if r:
+                got, used = r, h
+                break
+            errs.append(h + ":empty")
+    except _cf.TimeoutError:
+        pass
+    ex.shutdown(wait=False, cancel_futures=True)
+    print("searx", used or "none", len(got), "fails", ",".join(errs)[:300], flush=True)
+    return got
+
+
 def search_web(q):
     """Fresh answer with sources: Gemini grounding first, DuckDuckGo as fallback."""
     _tsw = time.time()
@@ -1143,7 +1187,13 @@ def search_web(q):
     if ans:
         print("search fx out", ans[:60], flush=True)
         return ans, srcs
-    hits, used = free_search_parallel(q, 3.0)
+    snips = searx_snippets(q, 3.0)
+    if snips:
+        ans, srcs = answer_from_snippets(q, snips, deadline=time.time() + 4.0)
+        if ans:
+            print("search searx out", len(ans), flush=True)
+            return ans, srcs
+    hits, used = free_search_parallel(q, 2.5)
     if hits:
         try:
             snips = brave_snippets(q, 5)
@@ -1151,14 +1201,15 @@ def search_web(q):
             print("serp snippets error", type(e).__name__, str(e)[:60], flush=True)
             snips = []
         if snips:
-            ans, srcs = answer_from_snippets(q, snips, deadline=time.time() + 8.0)
+            ans, srcs = answer_from_snippets(q, snips, deadline=time.time() + 4.0)
             if ans:
                 print("search snippets out", len(ans), flush=True)
                 return ans, srcs
-        ans, srcs = answer_from_pages(q, hits, deadline=time.time() + 6.0)
+        ans, srcs = answer_from_pages(q, hits, deadline=time.time() + 3.0)
         if ans:
             print("search pages out", len(ans), flush=True)
             return ans, srcs
+    return "", []
     body = {"contents": [{"role": "user", "parts": [{"text": q}]}],
             "tools": [{"google_search": {}}],
             "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1400}}
