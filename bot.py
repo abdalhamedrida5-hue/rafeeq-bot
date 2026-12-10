@@ -905,28 +905,28 @@ def _social(url):
 
 
 def _price_quick(q, snips):
-    """لو المقتطف نفسه فيه رقم سعر، نجاوب على طول من غير كلمة موديل — أسرع مسار."""
-    wants_price = any(w in (q or "") for w in ("سعر", "بكام", "كام", "ثمن", "أسعار", "اسعار"))
-    hints = ("جنيه", "ج.م", "جنية", "EGP", "LE", "ريال", "دولار", "درهم", "يورو", "$")
+    """لو المقتطف نفسه فيه رقم سعر بعملة، نجاوب على طول من غير كلمة موديل — أسرع مسار."""
+    hints = ("جنيه", "ج.م", "جنية", "EGP", "LE ", "ريال", "دولار", "درهم", "يورو", "$")
+    junk = ("http", "›", "view all", "read more", "|", "تسجيل الدخول", "كوكيز", "cookie", "menu", "الرئيسية")
     for title, url, snip in snips:
         if _social(url):
             continue
         text = re.sub(r"\s+", " ", snip or "")
         for sent in re.split(r"(?<=[.!؟?])\s+|\n", text):
-            s = sent.strip()
-            if not (12 <= len(s) <= 160):
+            s2 = sent.strip()
+            if not (20 <= len(s2) <= 150):
                 continue
-            if not re.search(r"\d", s):
+            low = s2.lower()
+            if any(j in low for j in junk):
                 continue
-            low = s.lower()
-            if "cookie" in low or "كوكيز" in s or "تسجيل الدخول" in s:
+            if not re.search(r"\d", s2):
                 continue
-            if any(h in s for h in hints) or (wants_price and re.search(r"\d{2,}", s)):
-                return s, [(_host(url), url)]
+            if not any(h in s2 for h in hints):
+                continue
+            if not re.search(r"\d{1,3}([.,]\d+)?", s2):
+                continue
+            return s2, [(_host(url), url)]
     return "", []
-
-_SKIP_HOSTS = ("duckduckgo.com", "bing.com", "microsoft.com", "mojeek.com", "brave.com",
-               "google.com", "startpage.com", "yandex", "searx", "javascript:")
 
 
 def _anchor_hits(raw, limit=6):
