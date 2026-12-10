@@ -1783,6 +1783,7 @@ _MD_RE = re.compile(r"[*_`#>\[\]]")
 def for_voice(text):
     """تنضيف النص قبل النطق: شيل الماركداون والإيموجي واللينكات، وخلي الوقفات طبيعية."""
     t = (text or "").replace("\r", " ")
+    t = re.sub(r"\*#(\d+)#", lambda m: " نجمة مربع " + " ".join(m.group(1)) + " مربع ", t)
     t = re.sub(r"https?://\S+", " ", t)
     t = _EMOJI_RE.sub(" ", t)
     t = _MD_RE.sub(" ", t)
@@ -1841,7 +1842,72 @@ _TECH_SAY = [
     (r"\bUFS\b", "يو إف إس"),
     (r"\beMMC\b", "إي إم إس سي"),
     (r"\bEGP\b", "جنيه"),
+    (r"\beSIM\b", "إي سيم"),
+    (r"\bDFU\b", "دي إف يو"),
+    (r"\bOdin\b", "أودين"),
+    (r"\bbootloop\b", "بوت لوب"),
+    (r"\bboot loop\b", "بوت لوب"),
+    (r"\bdowngrade\b", "داون جريد"),
+    (r"\bupdate\b", "أبديت"),
+    (r"\bunlock(ed|ing)?\b", "أنلوك"),
+    (r"\bmode\b", "مود"),
+    (r"\bBluetooth\b", "بلوتوث"),
+    (r"\biCloud\b", "آي كلاود"),
+    (r"\bApple ID\b", "آبل آي دي"),
+    (r"\bFace ID\b", "فيس آي دي"),
+    (r"\bTouch ID\b", "تاتش آي دي"),
+    (r"\bGalaxy\b", "جالاكسي"),
+    (r"\bRedmi\b", "ريدمي"),
+    (r"\bPOCO\b", "بوكو"),
+    (r"\bXiaomi\b", "شاومي"),
+    (r"\bHuawei\b", "هواوي"),
+    (r"\bOPPO\b", "أوبو"),
+    (r"\bRealme\b", "ريلمي"),
+    (r"\bInfinix\b", "إنفينكس"),
+    (r"\bTecno\b", "تكنو"),
+    (r"\bNokia\b", "نوكيا"),
+    (r"\bMotorola\b", "موتورولا"),
+    (r"\bPixel\b", "بيكسل"),
+    (r"\bOnePlus\b", "وان بلس"),
+    (r"\bApple\b", "آبل"),
+    (r"\bSnapdragon\b", "سناب دراجون"),
+    (r"\bMediaTek\b", "ميديا تيك"),
+    (r"\bExynos\b", "إكسينوس"),
+    (r"\bWindows\b", "ويندوز"),
+    (r"\bNote\b", "نوت"),
+    (r"\bPro\b", "برو"),
+    (r"\bMax\b", "ماكس"),
+    (r"\bUltra\b", "ألترا"),
+    (r"\bPlus\b", "بلس"),
+    (r"\bMini\b", "ميني"),
+    (r"\bLite\b", "لايت"),
+    (r"\bFold\b", "فولد"),
+    (r"\bFlip\b", "فليب"),
+    (r"\bOLED\b", "أوليد"),
+    (r"\bAMOLED\b", "أموليد"),
+    (r"\b5G\b", "فايف جي"),
+    (r"\b4G\b", "فور جي"),
+    (r"\b3G\b", "ثري جي"),
 ]
+_LETTER_AR = {"A": "إيه", "B": "بي", "C": "سي", "D": "دي", "E": "إي", "F": "إف", "G": "جي", "H": "إتش",
+              "I": "آي", "J": "جاي", "K": "كيه", "L": "إل", "M": "إم", "N": "إن", "O": "أو", "P": "بي",
+              "Q": "كيو", "R": "آر", "S": "إس", "T": "تي", "U": "يو", "V": "في", "W": "دبليو",
+              "X": "إكس", "Y": "واي", "Z": "زد"}
+_UNITS = [(r"(?<=\d)\s?mAh\b", " ملي أمبير"), (r"(?<=\d)\s?GHz\b", " جيجا هرتز"), (r"(?<=\d)\s?Hz\b", " هرتز"),
+          (r"(?<=\d)\s?GB\b", " جيجا"), (r"(?<=\d)\s?TB\b", " تيرا"), (r"(?<=\d)\s?MB\b", " ميجا"),
+          (r"(?<=\d)\s?MP\b", " ميجابكسل"), (r"(?<=\d)\s?W\b", " وات"), (r"(?<=\d)\s?kg\b", " كيلو"),
+          (r"(?<=\d)\s?cm\b", " سنتي"), (r"(?<=\d)\s?mm\b", " ملي")]
+
+
+def _spell(tok):
+    """رموز زي A55 أو SM-A556B: الحروف بأسمائها والأرقام رقم رقم (أو رقم عادي لو الرمز حرف ورقم قصير)."""
+    out = []
+    for ch in tok:
+        if ch.isalpha():
+            out.append(_LETTER_AR.get(ch.upper(), ch))
+        elif ch.isdigit():
+            out.append(ch)
+    return " ".join(out)
 _ONES = ["صفر", "واحد", "اتنين", "تلاتة", "أربعة", "خمسة", "ستة", "سبعة", "تمانية", "تسعة",
          "عشرة", "حداشر", "اتناشر", "تلتاشر", "أربعتاشر", "خمستاشر", "ستاشر", "سبعتاشر",
          "تمنتاشر", "تسعتاشر"]
@@ -1870,6 +1936,14 @@ def _ar_num(n):
         a, b = divmod(n, 1000)
         head = "ألف" if a == 1 else ("ألفين" if a == 2 else _ar_num(a) + " آلاف")
         return (head + " و" + _ar_num(b)) if b else head
+    if n < 1000000:
+        a, b = divmod(n, 1000)
+        head = "ألف" if a == 1 else ("ألفين" if a == 2 else (_ar_num(a) + (" آلاف" if 3 <= a <= 10 else " ألف")))
+        return (head + " و" + _ar_num(b)) if b else head
+    if n < 1000000000:
+        a, b = divmod(n, 1000000)
+        head = "مليون" if a == 1 else ("مليونين" if a == 2 else (_ar_num(a) + (" ملايين" if 3 <= a <= 10 else " مليون")))
+        return (head + " و" + _ar_num(b)) if b else head
     return " ".join(_ar_num(int(c)) for c in str(n))
 
 
@@ -1879,13 +1953,22 @@ def sayable(text):
     for pat, rep in _TECH_SAY:
         t = re.sub(pat, rep, t, flags=re.I)
     t = t.replace("%", " في المية").replace("ج.م", " جنيه").replace("ج م", " جنيه")
+    t = re.sub(r"\$\s?(\d[\d,]*(?:\.\d+)?)", r"\1 دولار", t)
+    t = re.sub(r"\d{1,3}(?:,\d{3})+", lambda m: _ar_num(m.group(0).replace(",", "")), t)
+    for pat, rep in _UNITS:
+        t = re.sub(pat, rep, t)
+    # رموز الموديلات: A55 / S24 / SM-A556B / G991B
+    t = re.sub(r"\bSM-([A-Z]?\d{2,4}[A-Z]?)\b", lambda m: "إس إم " + _spell(m.group(1)), t)
+    t = re.sub(r"\b([A-Z]{1,2})(\d{1,3})\b", lambda m: _spell(m.group(1)) + " " + m.group(2), t)
+    t = re.sub(r"\b(?=[A-Z0-9]*[A-Z])(?=[A-Z0-9]*\d)[A-Z0-9]{3,}\b", lambda m: _spell(m.group(0)), t)
+    t = re.sub(r"\b[A-Z]{2,4}\b", lambda m: _spell(m.group(0)), t)
 
     def _num(m):
         s = m.group(0)
         if "." in s:
             a, b = s.split(".", 1)
             return _ar_num(a) + " فاصلة " + " ".join(_ar_num(c) for c in b)
-        if len(s) >= 5:
+        if len(s) >= 7 or (len(s) > 1 and s.startswith("0")):
             return " ".join(_ar_num(c) for c in s)
         return _ar_num(s)
 
@@ -2684,7 +2767,7 @@ def _handle(h, method, path, raw):
 
     if method == "POST" and path in ("/diag/speak", "/diag/stt"):
         # TEMPORARY test hook: gated by a secret whose sha256 is below. Removed after the audio tests.
-        if hashlib.sha256(str(js.get("k") or "").encode()).hexdigest() != "80357433c2d8d44e87050e5b4e9ca9f95f71926d752085aa2002ef3189130a3":
+        if hashlib.sha256(str(js.get("k") or "").encode()).hexdigest() != "80357433c2d8d44e87050e5b4e9ca9f95cf71926d752085aa2002ef3189130a3":
             _respond(h, 404, "not found", "text/plain; charset=utf-8")
             return True
         if path == "/diag/speak":
