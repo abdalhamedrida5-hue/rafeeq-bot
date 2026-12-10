@@ -295,9 +295,15 @@ def current_user(h):
     if not sess:
         return None
     uid, ver = sess
-    try:
-        r = q1("SELECT id,email,name,picture,is_admin,status,plan,plan_expires_at,session_ver,password_hash,created_at FROM users WHERE id=%s", (uid,))
-    except Exception:
+    r = None
+    for _try in range(3):
+        try:
+            r = q1("SELECT id,email,name,picture,is_admin,status,plan,plan_expires_at,session_ver,password_hash,created_at FROM users WHERE id=%s", (uid,))
+            break
+        except Exception as e:
+            print("current_user db error", _try, type(e).__name__, str(e)[:100], flush=True)
+            time.sleep(0.3)
+    else:
         return None
     if not r:
         return None
