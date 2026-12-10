@@ -1642,8 +1642,51 @@ REPLY_RULES = (
     "ممنوع «هنا بعض النقاط» و«خلينا نشوف» و«أكيد» و«بالتأكيد» و«ممكن» لما الإجابة معروفة. "
     "ممنوع عرض مساعدة في الآخر («لو محتاج حاجة قولّي») ولا سؤال زيادة إلا لو محتاج معلومة ناقصة فعلاً. "
     "لو الحل أمر أو خطوة، اكتب الأمر أو الخطوة على طول. "
-    "كل كلمة لازم تضيف معلومة: اختصر لأقصى درجة من غير ما تخسر المعلومة، وقول الحقيقة بصراحة لو مش متأكد بدل ما تلف وتدور."
+    "كل كلمة لازم تضيف معلومة: اختصر لأقصى درجة من غير ما تخسر المعلومة، وقول الحقيقة بصراحة لو مش متأكد بدل ما تلف وتدور. "
+    "أي سؤال عن حاجة بتتغير (سعر، مواصفات، توفر، أخبار، أفضل برنامج) اتجاوب من النت فورًا بالمصدر والتاريخ — "
+    "ممنوع تسأل إذن قبل البحث وممنوع تسأل سؤال توضيحي قبل ما تجاوب. "
+    "سؤال واحد قصير في الآخر مسموح بس لو الإجابة فعلًا مستحيلة من غيره، وممنوع سلسلة أسئلة ورا بعض."
 )
+
+# ===== البحث أولًا: أي سؤال عن حاجة بتتغير (سعر، مواصفات، توفر، أخبار) يتجاوب من النت بمصدر =====
+_FACT_WORDS = ("سعر", "أسعار", "اسعار", "بكام", "بكم", "ثمن", "سعره", "سعرها", "أسعاره", "اسعاره",
+               "دولار", "يورو", "ريال", "ذهب", "دهب", "بورصة", "أسهم", "اسهم", "عملة", "عملات",
+               "مواصفات", "موبايل", "ايفون", "آيفون", "سامسونج", "شاومي", "ريلمي", "لابتوب", "تابلت",
+               "متاح", "متوفر", "أخبار", "اخبار", "مباراة", "طقس", "درجة الحرارة", "إصدار", "اصدار")
+_FACT_VERBS = ("أفضل", "افضل", "أحسن", "احسن", "أنصح", "انصح", "أرخص", "ارخص", "أغلى", "اغلى")
+_FACT_THINGS = ("برنامج", "تطبيق", "موقع", "جهاز", "موبايل", "لابتوب", "سماعة", "شاشة", "كاميرا")
+
+
+def _needs_web(text):
+    """السؤال بيتوقف على معلومة حالية؟ (سعر/مواصفات/توفر/خبر) — يبقى البحث قبل الرد."""
+    t = (text or "").strip().lower()
+    if not t:
+        return False
+    if any(w in t for w in _FACT_WORDS):
+        return True
+    return any(v in t for v in _FACT_VERBS) and any(k in t for k in _FACT_THINGS)
+
+
+def _web_answer(text, voice=False):
+    """إجابة من النت بمصدرها: أول سطرين/تلاتة بس، والمصدر في سطر واحد — عشان تتقال بسرعة."""
+    import bot as _b
+    try:
+        reply, srcs = _b.search_web(text)
+    except Exception as e:
+        print("web answer error", type(e).__name__, str(e)[:120], flush=True)
+        return ""
+    if not reply:
+        return ""
+    lines = [ln.strip() for ln in re.sub(r"\r", "", reply).split("\n") if ln.strip()]
+    keep = lines[:(2 if voice else 3)]
+    out = "\n".join(keep).strip()
+    if len(out) > (420 if voice else 800):
+        out = out[:420 if voice else 800].rsplit(" ", 1)[0].rstrip(" ،,.") + "."
+    if srcs:
+        t, u = srcs[0]
+        out += ("\nالمصدر: " + (t or u)) if voice else ("\nالمصدر: " + (t or u) + " — " + u)
+    return out.strip()
+
 
 def chat_system(u, mode="text"):
     """سياق المحادثة حسب هوية المتحدث ونوع الرسالة (نص/صوت)."""
@@ -2067,10 +2110,15 @@ def voice_stream(h, u, js, gender):
     pool = _cf.ThreadPoolExecutor(max_workers=3)
     text_q = _queue.Queue()
 
+    _web = _web_answer(text, voice=True) if _needs_web(text) else ""
+
     def _pump():
         try:
-            for delta in ask_stream(chat_system(u, "voice"), text, 0.4, 700):
-                text_q.put(delta)
+            if _web:
+                text_q.put(_web)
+            else:
+                for delta in ask_stream(chat_system(u, "voice"), text, 0.4, 700):
+                    text_q.put(delta)
         except Exception as e:
             print("stream pump error", type(e).__name__, str(e)[:120], flush=True)
         text_q.put(None)
@@ -2158,9 +2206,12 @@ def chat_answer(u, text, mode="text"):
     if used >= lim:
         return {"reply": "وصلت حد الاستخدام النهارده (" + str(lim) + " رسالة). بكرة يرجع تاني، أو فعّل كود اشتراك."}
     try:
-        if _ASK:
+        reply = ""
+        if _needs_web(text):
+            reply = _web_answer(text, voice=(mode == "voice"))
+        if not reply and _ASK:
             reply = _ASK(chat_system(u, mode), text, 0.4, 700) or ""
-        else:
+        elif not reply:
             reply = "المحرك مش متاح دلوقتي. جرب بعد شوية."
     except Exception as e:
         print("chat error", type(e).__name__, str(e)[:160], flush=True)
