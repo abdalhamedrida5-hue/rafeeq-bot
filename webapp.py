@@ -2682,6 +2682,30 @@ def _handle(h, method, path, raw):
         _respond(h, 200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
         return True
 
+    if method == "POST" and path in ("/diag/speak", "/diag/stt"):
+        # TEMPORARY test hook: gated by a secret whose sha256 is below. Removed after the audio tests.
+        if hashlib.sha256(str(js.get("k") or "").encode()).hexdigest() != "80357433c2d8d44e87050e5b4e9ca9f95f71926d752085aa2002ef3189130a3":
+            _respond(h, 404, "not found", "text/plain; charset=utf-8")
+            return True
+        if path == "/diag/speak":
+            t_in = str(js.get("text") or "")[:600]
+            if js.get("raw"):
+                said = t_in
+                data, m, label = tts_gemini(said, "male")
+                tries = []
+            else:
+                said = for_voice(t_in)
+                data, m, label, g, tries = speak_with_fallback(t_in, "male")
+            out = {"said": said, "mime": m, "voice": label, "tries": tries, "audio": base64.b64encode(data or b"").decode()}
+        else:
+            try:
+                a_in = base64.b64decode(js.get("audio") or "")
+                out = {"text": speech_to_text(a_in, str(js.get("mime") or "audio/ogg"))}
+            except Exception as e:
+                out = {"error": type(e).__name__ + ": " + str(e)[:120]}
+        _respond(h, 200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
+        return True
+
     if method == "POST" and path == "/app/voice/stream":
         if not u:
             _respond(h, 401, json.dumps({"error": "مش مسجل دخول"}, ensure_ascii=False), "application/json; charset=utf-8")
