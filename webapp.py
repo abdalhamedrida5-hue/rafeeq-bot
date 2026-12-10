@@ -159,12 +159,17 @@ def _conn():
 
 
 def q(sql, params=()):
+    _t0 = time.time()
     c = _conn()
+    _t1 = time.time()
     cur = c.cursor()
     try:
         cur.execute(sql, params)
         rows = [list(r) for r in cur.fetchall()] if cur.description else []
+        _t2 = time.time()
         c.commit()
+        print("TIMING db conn", round(_t1 - _t0, 2), "exec", round(_t2 - _t1, 2), "commit", round(time.time() - _t2, 2),
+              "|", " ".join(sql.split())[:40], flush=True)
         return rows
     finally:
         cur.close()
