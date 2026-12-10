@@ -1700,11 +1700,19 @@ def _needs_web(text):
 def _web_answer(text, voice=False):
     """إجابة من النت بمصدرها: أول سطرين/تلاتة بس، والمصدر في سطر واحد — عشان تتقال بسرعة."""
     import bot as _b
-    try:
-        reply, srcs = _b.search_web(text)
-    except Exception as e:
-        print("web answer error", type(e).__name__, str(e)[:120], flush=True)
+    box = {}
+    def _run():
+        try:
+            box["r"] = _b.search_web(text)
+        except Exception as e:
+            print("web answer error", type(e).__name__, str(e)[:120], flush=True)
+    _t = threading.Thread(target=_run, daemon=True)
+    _t.start()
+    _t.join(7.0)
+    if "r" not in box:
+        print("web answer hard cap hit 7s", flush=True)
         return ""
+    reply, srcs = box["r"]
     if not reply:
         return ""
     reply = re.sub(r"\[([^\]]*)\]\([^\s)]*\)?", r"\1", reply)
