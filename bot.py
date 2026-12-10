@@ -852,9 +852,12 @@ def ddg_html(q, limit=6):
     return out
 
 
-def answer_from_pages(q, hits, want_date=True):
-    """يقرا أول صفحتين من نتايج البحث ويطلع إجابة برقم وتاريخ ومصدر."""
-    for title, link in hits[:3]:
+def answer_from_pages(q, hits, want_date=True, deadline=None):
+    """يقرا أول صفحتين من نتايج البحث ويطلع إجابة برقم وتاريخ ومصدر — بمهلة صارمة."""
+    for title, link in hits[:2]:
+        if deadline and time.time() > deadline:
+            print("pages deadline hit", flush=True)
+            break
         try:
             ptitle, body = fetch_page(link)
         except Exception as e:
@@ -912,22 +915,22 @@ def _anchor_hits(raw, limit=6):
 
 
 def ddg_lite(q, limit=6):
-    raw = http_get("https://lite.duckduckgo.com/lite/?q=" + urllib.parse.quote(q), timeout=20, limit=400000)
+    raw = http_get("https://lite.duckduckgo.com/lite/?q=" + urllib.parse.quote(q), timeout=6, limit=400000)
     return _anchor_hits(raw, limit)
 
 
 def bing_html(q, limit=6):
-    raw = http_get("https://www.bing.com/search?setlang=ar&q=" + urllib.parse.quote(q), timeout=20, limit=600000)
+    raw = http_get("https://www.bing.com/search?setlang=ar&q=" + urllib.parse.quote(q), timeout=6, limit=600000)
     return _anchor_hits(raw, limit)
 
 
 def mojeek_html(q, limit=6):
-    raw = http_get("https://www.mojeek.com/search?q=" + urllib.parse.quote(q), timeout=20, limit=400000)
+    raw = http_get("https://www.mojeek.com/search?q=" + urllib.parse.quote(q), timeout=6, limit=400000)
     return _anchor_hits(raw, limit)
 
 
 def brave_html(q, limit=6):
-    raw = http_get("https://search.brave.com/search?q=" + urllib.parse.quote(q), timeout=20, limit=600000)
+    raw = http_get("https://search.brave.com/search?q=" + urllib.parse.quote(q), timeout=6, limit=600000)
     return _anchor_hits(raw, limit)
 
 
@@ -948,14 +951,39 @@ def free_search(q):
             return hits, name
     return [], ""
 
+def free_search_parallel(q, budget=3.0):
+    """البحث المجاني بميزانية صارمة: كل المزوّدين بالتوازي، وأول نتيجة تفوز، والباقي يتلغى."""
+    import concurrent.futures as _cf
+    ex = _cf.ThreadPoolExecutor(max_workers=len(FREE_PROVIDERS))
+    futs = {}
+    for name, fn in FREE_PROVIDERS:
+        try:
+            futs[ex.submit(fn, q)] = name
+        except Exception:
+            continue
+    hits, used = [], ""
+    try:
+        for fut in _cf.as_completed(futs, timeout=budget):
+            try:
+                r = fut.result()
+            except Exception as e:
+                print("free search err", futs.get(fut, "?"), type(e).__name__, flush=True)
+                continue
+            if r:
+                hits, used = r, futs.get(fut, "")
+                break
+    except _cf.TimeoutError:
+        print("free search budget hit", budget, flush=True)
+    ex.shutdown(wait=False, cancel_futures=True)
+    print("free search parallel", used or "none", len(hits), flush=True)
+    return hits, used
+
 def search_web(q):
     """Fresh answer with sources: Gemini grounding first, DuckDuckGo as fallback."""
     # ١) البحث المجاني الشغال: أول مزوّد بيرجّع نتايج + قراءة الصفحة (بمصدر وتاريخ)
-    hits, used = free_search(q)
+    hits, used = free_search_parallel(q, 3.0)
     if hits:
-        print("search provider", used, len(hits), flush=True)
-    if hits:
-        ans, srcs = answer_from_pages(q, hits)
+        ans, srcs = answer_from_pages(q, hits, deadline=time.time() + 6.0)
         if ans:
             print("search ddg-html out", len(ans), flush=True)
             return ans, srcs
