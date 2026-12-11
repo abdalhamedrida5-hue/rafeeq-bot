@@ -1059,19 +1059,19 @@ def chat_page(user):
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0B0B0C">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&family=IBM+Plex+Sans+Arabic:wght@400;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Arabic:wght@400;500;600&family=IBM+Plex+Sans+Arabic:wght@400;500;600&family=Cairo:wght@400;500;600&display=swap" rel="stylesheet">
 <title>رفيق</title><style>
-:root{--assistant-bubble:#2C2C31;--assistant-text:#F2F2F3;--assistant-border:#3A3A40}
+:root{--assistant-bubble:#2C2C31;--assistant-text:#F5F5F6;--assistant-border:#3A3A40;--chat-font:'Noto Sans Arabic','IBM Plex Sans Arabic',system-ui,sans-serif;--user-text:#FFFFFF}
 *{box-sizing:border-box}html,body{height:100%;margin:0}
-body{background:#0B0B0C;color:#ECECEE;font-family:'Cairo','IBM Plex Sans Arabic',system-ui,-apple-system,'Segoe UI',Tahoma,sans-serif;display:flex;flex-direction:column;height:100dvh;overflow:hidden}
+body{background:#0B0B0C;color:#ECECEE;font-family:var(--chat-font);font-weight:500;display:flex;flex-direction:column;height:100dvh;overflow:hidden}
 .hd{flex:none;display:flex;align-items:center;gap:10px;padding:10px 12px;background:#111113;border-bottom:1px solid #232326}
 .hd .av{width:40px;height:40px;border-radius:50%;background:#1f6feb;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:17px}
 .hd .nm{font-weight:700;font-size:17px;line-height:1.25}
 .hd .st{font-size:12px;color:#3fb950}
 .hd .back{margin-inline-start:auto;color:#8b949e;font-size:13px;text-decoration:none;border:1px solid #30363d;border-radius:10px;padding:5px 10px}
-#chat{flex:1;overflow-y:auto;padding:14px 12px;display:flex;flex-direction:column;gap:6px;background:#0B0B0C}
-.msg{max-width:84%;padding:9px 13px;border-radius:18px;white-space:pre-wrap;word-wrap:break-word;font-size:15.5px;line-height:1.75;-webkit-user-select:text;user-select:text}
-.msg.me{background:#3A2A26;color:#F7F1EA;border:1px solid #4A3733;align-self:flex-start;border-start-start-radius:7px}
+#chat{flex:1;overflow-y:auto;padding:16px 12px;display:flex;flex-direction:column;gap:2px;background:#0B0B0C}
+.msg{max-width:84%;margin-top:10px;padding:14px 16px;border-radius:18px;white-space:pre-wrap;word-wrap:break-word;font-size:17px;line-height:1.75;font-weight:500;-webkit-user-select:text;user-select:text}
+.msg.me{background:#3A2A26;color:var(--user-text);border:1px solid #4A3733;align-self:flex-start;border-start-start-radius:7px}
 .msg.bot{background:var(--assistant-bubble);color:var(--assistant-text);border:1px solid var(--assistant-border);align-self:flex-end;border-start-end-radius:7px}
 .vbub{display:flex;align-items:center;gap:10px;padding:7px 10px;min-width:180px;max-width:84%;background:#4c2fb0;color:#fff;border:0;border-radius:18px}
 .vbub.me{align-self:flex-start}
@@ -1081,9 +1081,9 @@ body{background:#0B0B0C;color:#ECECEE;font-family:'Cairo','IBM Plex Sans Arabic'
 .vbub .bar i{position:absolute;top:0;bottom:0;inset-inline-start:0;width:0;background:#c9b8ff;border-radius:3px}
 .vbub .dur{font-size:12px;color:#e9e2ff;font-variant-numeric:tabular-nums;flex:none}
 .cmp{flex:none;display:flex;align-items:center;gap:6px;margin:6px 10px 12px;padding:6px 8px;background:#141416;border:1px solid #3A3A40;border-radius:26px}
-.cmp input{flex:1;background:transparent;border:0;color:#ECECEE;border-radius:22px;padding:11px 6px;font-family:inherit;font-size:15.5px;outline:none}
+.cmp input{flex:1;background:transparent;border:0;color:#ECECEE;border-radius:22px;padding:11px 6px;font-family:inherit;font-size:16.5px;font-weight:500;outline:none}
 .cmp input::placeholder{color:#7C7C82}
-.stamp{font-size:11px;color:#82828A;margin:1px 8px 8px;font-variant-numeric:tabular-nums}
+.stamp{font-size:11.5px;color:#8A8A90;margin:5px 10px 4px;font-variant-numeric:tabular-nums;font-weight:500}
 .stamp.me{align-self:flex-start}
 .stamp.bot{align-self:flex-end}
 .msheet{position:fixed;inset-inline:0;bottom:0;z-index:60;background:#17171A;border-top:1px solid #2C2C31;box-shadow:0 -8px 24px #0008;padding:10px 10px calc(10px + env(safe-area-inset-bottom));display:flex;gap:8px;justify-content:center;transform:translateY(110%);transition:transform .18s ease}
@@ -2059,6 +2059,9 @@ VOICE_STYLE = (
 
 REPLY_RULES = (
     "قواعد الرد: أول سطر هو الإجابة نفسها، من غير أي مقدمة ولا تمهيد ولا إعادة للسؤال. "
+    "ممنوع تمامًا السخرية أو التهكم أو المزاح على حساب المستخدم، وممنوع التعليق على شخصه أو اسمه أو أسلوبه، "
+    "وممنوع أي كلام اجتماعي قبل الإجابة (زي «عيب عليك»، «يا حبيبي»، «على البركة»، «حركة جديدة»، «درك ومخلص»). "
+    "لو الطلب مش ممكن، قول السبب في سطر واحد وابدأ بيه — من غير هزار ولا تعليق. "
     "ممنوع «هنا بعض النقاط» و«خلينا نشوف» و«أكيد» و«بالتأكيد» و«ممكن» لما الإجابة معروفة. "
     "ممنوع عرض مساعدة في الآخر («لو محتاج حاجة قولّي») ولا سؤال زيادة إلا لو محتاج معلومة ناقصة فعلاً. "
     "لو الحل أمر أو خطوة، اكتب الأمر أو الخطوة على طول. "
@@ -2595,9 +2598,8 @@ def ask_stream(system, prompt, temperature=0.4, max_tokens=700):
     body = {"system_instruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens}}
-    good = _b.GOOD.get("m") if hasattr(_b, "GOOD") else None
-    order = ([good] if good else []) + [m for m in _b.MODELS if m != good]
-    for model in order[:3]:
+    order = _b.model_order(3) if hasattr(_b, "model_order") else list(_b.MODELS)[:3]
+    for model in order:
         url = ("https://generativelanguage.googleapis.com/v1beta/models/" + model
                + ":streamGenerateContent?alt=sse&key=" + _b.GEMINI_KEY)
         req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
@@ -3030,10 +3032,10 @@ def drawing_reply(u, text):
 
 
 def clean_reply(text):
-    """يشيل لقب النداء من أول الرد (يا صاحبي/يا سيدي/يا معلم/يا عم)."""
+    """يشيل لقب النداء من أول الرد، وأي فقرة فيها تهكم/هزار/تعليق على شخص المستخدم."""
     try:
         import textfmt
-        return textfmt.strip_vocative(text)
+        return textfmt.strip_banter(textfmt.strip_vocative(text))
     except Exception:
         return text
 
