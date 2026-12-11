@@ -1181,12 +1181,31 @@ def searx_snippets(q, budget=3.0):
     return got
 
 
-TAVILY_KEY = (os.environ.get("TAVILY_API_KEY") or "").strip()
+TAVILY_ENV = (os.environ.get("TAVILY_API_KEY") or "").strip()
+
+
+def tavily_key():
+    """مفتاح Tavily: متغير البيئة أولاً، وإلا اللي المالك حفظه في إعدادات رفيق (app_settings)."""
+    if TAVILY_ENV:
+        return TAVILY_ENV
+    try:
+        import webapp as _w
+        return (_w.setting_get("tavily_key") or "").strip()
+    except Exception as e:
+        print("tavily key err", type(e).__name__, str(e)[:80], flush=True)
+        return ""
+
+
+def tavily_key_source():
+    if TAVILY_ENV:
+        return "env"
+    return "db" if tavily_key() else "none"
 
 
 def tavily_search(q, limit=5, budget=3.0):
     """بحث Tavily: بيرجّع (snips, hits). snips=(عنوان، لينك، مقتطف) و hits=(عنوان، لينك)."""
-    if not TAVILY_KEY:
+    key = tavily_key()
+    if not key:
         return [], []
     box = {}
     _t0 = time.time()
@@ -1198,7 +1217,7 @@ def tavily_search(q, limit=5, budget=3.0):
                     "include_answer": False, "include_raw_content": False, "include_images": False}
             req = urllib.request.Request(
                 "https://api.tavily.com/search", json.dumps(body).encode(),
-                {"Content-Type": "application/json", "Authorization": "Bearer " + TAVILY_KEY})
+                {"Content-Type": "application/json", "Authorization": "Bearer " + key})
             with urllib.request.urlopen(req, timeout=max(1.5, budget)) as r:
                 box["d"] = json.loads(r.read().decode("utf-8", "replace"))
         except Exception as e:
@@ -1236,7 +1255,7 @@ def search_web(q):
         if ans:
             print("search searx out", len(ans), flush=True)
             return ans, srcs
-    if TAVILY_KEY:
+    if tavily_key():
         t_snips, t_hits = tavily_search(q, 5, 3.0)
         if t_snips:
             ans, srcs = answer_from_snippets(q, t_snips, deadline=time.time() + 4.0)
@@ -4817,7 +4836,8 @@ def health_info():
         "owners": len(OWNER_IDS),
         "dev": bool(devmode),
         "widget_daily_limit": WIDGET_DAILY,
-        "search_provider": ("tavily" if TAVILY_KEY else "brave"),
+        "search_provider": ("tavily" if tavily_key() else "brave"),
+        "search_key_source": tavily_key_source(),
     }
 
 
@@ -4940,4 +4960,5 @@ if __name__ == "__main__":
     threading.Thread(target=rem_loop, daemon=True).start()
     threading.Thread(target=daily_loop, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), H).serve_forever()
+
 
