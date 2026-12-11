@@ -358,6 +358,34 @@ def _code_request(text):
     return selfref and any(v in low for v in CODE_VERBS)
 
 
+UNLIMITED_EMAILS = {e.strip().lower() for e in os.environ.get("UNLIMITED_EMAILS", "").split(",") if e.strip()}
+UNLIMITED_EMAILS.add("ahmedabdlehamed9@gmail.com")
+
+
+def unlimited(u):
+    """المالك وحسابات التجربة بتاعته من غير أي حد يومي."""
+    if not u:
+        return False
+    if is_admin(u):
+        return True
+    return (u.get("email") or "").strip().lower() in UNLIMITED_EMAILS
+
+
+def limit_message(lim):
+    """رسالة واضحة لحد الاستخدام مع وقت الرجوع بتوقيت القاهرة."""
+    import datetime as _dt
+    try:
+        from zoneinfo import ZoneInfo
+        now = _dt.datetime.now(ZoneInfo("Africa/Cairo"))
+        nxt = (now + _dt.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        mins = int((nxt - now).total_seconds() // 60)
+        left = (str(mins // 60) + " ساعة و" + str(mins % 60) + " دقيقة") if mins >= 60 else (str(mins) + " دقيقة")
+        when = "بعد " + left + " (الساعة 12 بالليل بتوقيت القاهرة)"
+    except Exception:
+        when = "بعد نص الليل بتوقيت القاهرة"
+    return "وصلت حد الاستخدام النهارده (" + str(lim) + " رسالة). الحد يرجع تاني " + when + "."
+
+
 def owner_only(u):
     """طبقة صلاحيات المالك: هو الحساب الوحيد المسموح له بالأوامر الحساسة."""
     return bool(u) and is_admin(u)
@@ -872,6 +900,9 @@ body{background:#0b0f14;color:#e6edf3;font-family:system-ui,-apple-system,'Segoe
 .ic.send{background:#1f6feb;color:#fff}
 .ic.mic{background:#21262d;color:#c9b8ff;border:1px solid #30363d}
 .ic.mic.rec{background:#4c2fb0;color:#fff;border-color:#4c2fb0}
+.ic.plus{background:#21262d;color:#c9b8ff;border:1px solid #30363d}
+.imgbub{max-width:84%;align-self:flex-start;border-radius:16px;overflow:hidden;border:1px solid #21262d}
+.imgbub img{display:block;max-width:100%;max-height:320px}
 .recbar{flex:none;display:none;align-items:center;gap:10px;padding:8px 12px;background:#0f151d;border-top:1px solid #1f2937}
 .recbar.on{display:flex}
 .dot{width:10px;height:10px;border-radius:50%;background:#a78bfa;animation:p 1s infinite}
@@ -895,10 +926,20 @@ body{background:#0b0f14;color:#e6edf3;font-family:system-ui,-apple-system,'Segoe
     <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="9" y="2.5" width="6" height="12.5" rx="3" fill="currentColor"/></svg>
   </button>
   <input id="m" name="message" placeholder="اكتب رسالة…" autocomplete="off">
+  <button class="ic plus" id="plus" type="button" aria-label="إرفاق صورة">
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z" fill="currentColor"/></svg>
+  </button>
+  <input type="file" id="cam" accept="image/*" capture="environment" style="display:none">
+  <input type="file" id="gal" accept="image/*" style="display:none">
   <button class="ic send" id="send" type="submit" aria-label="إرسال">
     <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M3 11.5 21 3l-8.5 18-2.2-7.3z" fill="currentColor"/></svg>
   </button>
 </form>
+<div class="recbar" id="pickbar" style="gap:8px">
+  <button class="ic mic" id="pickcam" type="button" aria-label="كاميرا" style="width:auto;padding:0 14px;border-radius:12px">كاميرا</button>
+  <button class="ic mic" id="pickgal" type="button" aria-label="المعرض" style="width:auto;padding:0 14px;border-radius:12px">المعرض</button>
+  <span class="hint" id="imst"></span>
+</div>
 <noscript><div class="msg bot" style="max-width:100%;margin:8px 10px">الجافاسكريبت مقفول في المتصفح ده. اكتب رسالتك في الخانة تحت واضغط الإرسال، وهتوصلك الإجابة في صفحة لوحدها.</div></noscript>
 <div class="vpick">الصوت الاحتياطي: <select id="vg"><option value="female">سلمى</option><option value="male">شاكر</option></select><span id="vst"></span></div>
 <script>
@@ -985,6 +1026,38 @@ async function sendText(){
     if(!got){ wait.remove(); errBox(why); } else { say(wait, wait.textContent+String.fromCharCode(10)+'(الرد اتقطع — '+why+')'); }
   }finally{ clearTimeout(killer); sb.disabled=false; }
 }
+const pickbar=document.getElementById('pickbar');
+const imst=document.getElementById('imst');
+const camIn=document.getElementById('cam'), galIn=document.getElementById('gal');
+document.getElementById('plus').addEventListener('click', ()=>{ pickbar.classList.toggle('on'); });
+document.getElementById('pickcam').addEventListener('click', ()=>{ pickbar.classList.remove('on'); camIn.click(); });
+document.getElementById('pickgal').addEventListener('click', ()=>{ pickbar.classList.remove('on'); galIn.click(); });
+function imgBubble(url){
+  const d=document.createElement('div'); d.className='imgbub';
+  const im=document.createElement('img'); im.src=url; d.appendChild(im);
+  chat.appendChild(d); chat.scrollTop=chat.scrollHeight; return d;
+}
+function b64Of(file){ return new Promise((res,rej)=>{ const fr=new FileReader();
+  fr.onload=()=>{ const s=String(fr.result||''); res(s.slice(s.indexOf(',')+1)); }; fr.onerror=rej; fr.readAsDataURL(file); }); }
+async function sendImage(file){
+  if(!file) return;
+  const url=URL.createObjectURL(file);
+  imgBubble(url);
+  const wait=typing(); imst.textContent='ببعت الصورة…';
+  const inp=document.getElementById('m'); const note=(inp.value||'').trim(); inp.value='';
+  try{
+    const b64=await b64Of(file);
+    const r=await fetch('/app/chat/image',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF':csrf},
+      body:JSON.stringify({image:b64, mime:file.type||'image/jpeg', message:note})});
+    if(r.status===401){ wait.remove(); errBox('الجلسة انتهت. سجّل دخول تاني.'); return; }
+    if(r.status===403){ wait.remove(); errBox('الصفحة قديمة. اعمل تحديث وجرب تاني.'); return; }
+    const d=await r.json().catch(()=>({}));
+    say(wait, d.reply||d.error||'مش قادر أشوف الصورة دلوقتي.');
+  }catch(e){ wait.remove(); errBox('الصورة مبعتتش. جرب تاني.'); }
+  imst.textContent='';
+}
+camIn.addEventListener('change', e=>{ const f=e.target.files&&e.target.files[0]; e.target.value=''; sendImage(f); });
+galIn.addEventListener('change', e=>{ const f=e.target.files&&e.target.files[0]; e.target.value=''; sendImage(f); });
 const cmpForm=document.getElementById('cmpform');
 if(cmpForm) cmpForm.addEventListener('submit', e=>{ e.preventDefault(); sendText(); });
 loadHistory();
@@ -2332,8 +2405,8 @@ def voice_gate(u, text):
         audit_denied(u["email"], "chat_code_request", text[:80])
         return {"reply": "الحاجة دي لصاحب النشاط بس."}
     lim = PLAN_LIMIT.get(u["plan"], PLAN_LIMIT["free"])["chat"]
-    if usage_today(u["id"]) >= lim:
-        return {"reply": "وصلت حد الاستخدام النهارده (" + str(lim) + " رسالة). بكرة يرجع تاني، أو فعّل كود اشتراك."}
+    if not unlimited(u) and usage_today(u["id"]) >= lim:
+        return {"reply": limit_message(lim)}
     return None
 
 
@@ -2506,6 +2579,50 @@ def voice_stream(h, u, js, gender):
     return True
 
 
+_IMG_READY = [False]
+
+IMAGE_RULES = (
+    "لو الصورة كرتونة أو فاتورة جهاز: قول إنها بتتحسب كإثبات ملكية، بس لازم معاها رقم الإيمي (IMEI) "
+    "واسم صاحب الجهاز قبل أي شغل. لو الصورة حاجة تانية، قول اللي شايفه في سطر أو اتنين ورد على سؤال العميل. "
+    "ممنوع تخترع أي تفاصيل مش ظاهرة في الصورة."
+)
+
+
+def ensure_img():
+    if _IMG_READY[0]:
+        return True
+    try:
+        q("CREATE TABLE IF NOT EXISTS chat_images (id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL, "
+          "mime TEXT, b64 TEXT, created_at TIMESTAMPTZ DEFAULT now())")
+        _IMG_READY[0] = True
+        return True
+    except Exception as e:
+        print("img schema error", type(e).__name__, str(e)[:100], flush=True)
+        return False
+
+
+def ask_image(u, text, mime, b64):
+    """صورة + سؤال للموديل، بمفتاح Gemini نفسه."""
+    import bot as _b
+    sysmsg = chat_system(u, "text") + "\n" + IMAGE_RULES
+    body = {"system_instruction": {"parts": [{"text": sysmsg}]},
+            "contents": [{"role": "user", "parts": [
+                {"text": text or "بص على الصورة دي وقوللي فيها إيه"},
+                {"inlineData": {"mimeType": mime, "data": b64}}]}],
+            "generationConfig": {"temperature": 0.4, "maxOutputTokens": 700}}
+    for model in list(_b.MODELS)[:3]:
+        try:
+            data = _b.call("https://generativelanguage.googleapis.com/v1beta/models/" + model
+                           + ":generateContent?key=" + _b.GEMINI_KEY, body, timeout=25)
+            cand = (data.get("candidates") or [{}])[0]
+            out = "".join((pp.get("text") or "") for pp in ((cand.get("content") or {}).get("parts") or [])).strip()
+            if out:
+                return out
+        except Exception as e:
+            print("image model error", model, type(e).__name__, str(e)[:80], flush=True)
+    return ""
+
+
 def chat_text_stream(h, u, text):
     """رد نصي متدفق: نفس بوابات الرد العادي، والنص بيوصل للمتصفح وهو بيتكتب."""
     t0 = time.time()
@@ -2557,8 +2674,8 @@ def chat_answer(u, text, mode="text"):
         return {"reply": "الحاجة دي لصاحب النشاط بس."}
     lim = PLAN_LIMIT.get(u["plan"], PLAN_LIMIT["free"])["chat"]
     used = usage_today(u["id"])
-    if used >= lim:
-        return {"reply": "وصلت حد الاستخدام النهارده (" + str(lim) + " رسالة). بكرة يرجع تاني، أو فعّل كود اشتراك."}
+    if not unlimited(u) and used >= lim:
+        return {"reply": limit_message(lim)}
     _tc = time.time()
     try:
         reply = ""
@@ -3017,6 +3134,46 @@ def _handle(h, method, path, raw):
                 except Exception:
                     pass
         _redirect(h, "/app/memory")
+        return True
+
+    if method == "POST" and path == "/app/chat/image":
+        if not u:
+            _respond(h, 401, json.dumps({"error": "مش مسجل دخول"}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        if not _csrf_ok(h, form, js):
+            _respond(h, 403, json.dumps({"error": "الجلسة قديمة، اعمل تحديث"}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        mime = (js.get("mime") or "image/jpeg").split(";")[0].strip()[:40] or "image/jpeg"
+        try:
+            blob = base64.b64decode(js.get("image") or "", validate=False)
+        except Exception:
+            blob = b""
+        text = (js.get("message") or "").strip()[:500]
+        print("image post", u["id"], len(blob), mime, flush=True)
+        if len(blob) < 200:
+            _respond(h, 400, json.dumps({"error": "الصورة مش واضحة، جرب تاني."}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        if len(blob) > 4 * 1024 * 1024:
+            _respond(h, 413, json.dumps({"error": "الصورة كبيرة أوي."}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        gate = voice_gate(u, text)
+        if gate:
+            _respond(h, 200, json.dumps({"reply": gate.get("reply", "")}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        b64 = base64.b64encode(blob).decode()
+        if ensure_img():
+            try:
+                q("INSERT INTO chat_images (user_id,mime,b64) VALUES (%s,%s,%s)", (u["id"], mime, b64))
+            except Exception:
+                pass
+        reply = ask_image(u, text, mime, b64) or "مش قادر أشوف الصورة دلوقتي. جرب تبعتها تاني."
+        try:
+            q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'user',%s)",
+              (u["id"], ("[صورة] " + text)[:500]))
+            q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'assistant',%s)", (u["id"], reply))
+        except Exception:
+            pass
+        _respond(h, 200, json.dumps({"reply": reply}, ensure_ascii=False), "application/json; charset=utf-8")
         return True
 
     if method == "POST" and path == "/app/chat/stream":
