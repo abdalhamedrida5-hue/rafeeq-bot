@@ -602,6 +602,17 @@ def with_kb(system, text):
     return (system + KB_NOTE + kb + KB_RULES) if kb else system
 
 
+
+def model_order(limit=None):
+    """ترتيب الموديلات للرد النهائي: القوي الأول، والـlite آخر حل بس —
+    الـlite بيهلوس وبيهزر (حادثة 22:50) فمش يبقى أول اختيار."""
+    good = GOOD.get("m") if GOOD.get("m") else None
+    strong = [m for m in MODELS if "lite" not in m]
+    light = [m for m in MODELS if "lite" in m]
+    seq = ([good] if good else []) + [m for m in strong if m != good] + [m for m in light if m != good]
+    return seq[:limit] if limit else seq
+
+
 def ask_gemini(key, system, text):
     h = hist_get(key)
     h.append({"role": "user", "parts": [{"text": text}]})
@@ -613,7 +624,7 @@ def ask_gemini(key, system, text):
             "contents": contents,
             "generationConfig": {"temperature": 0.8, "maxOutputTokens": 2400}}
     reply = None
-    order = ([GOOD["m"]] if GOOD["m"] else []) + [m for m in MODELS if m != GOOD["m"]]
+    order = model_order()
     for attempt in (0, 1):
         for model in (order if attempt == 0 else order[:2]):
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
@@ -785,7 +796,7 @@ def ask_once(system, prompt, temperature=0.4, max_tokens=900, budget=0):
     body = {"system_instruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens}}
-    order = ([GOOD["m"]] if GOOD["m"] else []) + [m for m in MODELS if m != GOOD["m"]]
+    order = model_order()
     for model in order:
         if _end and time.time() >= _end:
             print("once budget hit", flush=True)
@@ -1368,7 +1379,7 @@ def search_web(q):
     body = {"contents": [{"role": "user", "parts": [{"text": q}]}],
             "tools": [{"google_search": {}}],
             "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1400}}
-    order = ([GOOD["m"]] if GOOD["m"] else []) + [m for m in MODELS if m != GOOD["m"]]
+    order = model_order()
     for model in order:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
         try:
@@ -1433,7 +1444,7 @@ def ask_gemini_media(system, question, mime, data):
                 {"text": prompt},
                 {"inlineData": {"mimeType": mime, "data": base64.b64encode(data).decode()}}]}],
             "generationConfig": {"temperature": 0.4, "maxOutputTokens": 1400}}
-    order = ([GOOD["m"]] if GOOD["m"] else []) + [m for m in MODELS if m != GOOD["m"]]
+    order = model_order()
     for model in order:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
         try:
@@ -3229,7 +3240,7 @@ def file_spec(text, system):
             "generationConfig": {"temperature": 0.4, "maxOutputTokens": 6000,
                                  "responseMimeType": "application/json",
                                  "responseSchema": FILE_SCHEMA}}
-    order = ([GOOD["m"]] if GOOD["m"] else []) + [m for m in MODELS if m != GOOD["m"]]
+    order = model_order()
     for model in order:
         url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + GEMINI_KEY
         for attempt in range(2):
