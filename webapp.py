@@ -1990,6 +1990,16 @@ def mem_learn(uid, text, reply):
     mem_save(uid, facts)
 
 
+def chat_system_kb(u, mode, text):
+    """نفس سياق المحادثة + مرجع العقل المتخصص لو السؤال في تخصص من التخصصات."""
+    base = chat_system(u, mode)
+    try:
+        import bot as _b
+        return _b.with_kb(base, text)
+    except Exception:
+        return base
+
+
 def chat_system(u, mode="text"):
     """سياق المحادثة حسب هوية المتحدث ونوع الرسالة (نص/صوت)."""
     base = OWNER_SYSTEM if owner_only(u) else CUSTOMER_SYSTEM
@@ -2508,7 +2518,7 @@ def voice_stream(h, u, js, gender):
             elif _needs_web(text):
                 text_q.put("ملقيتش مصدر موثوق دلوقتي للسعر ده. جرب كمان شوية.")
             else:
-                for delta in ask_stream(chat_system(u, "voice"), text, 0.4, 700):
+                for delta in ask_stream(chat_system_kb(u, "voice", text), text, 0.4, 700):
                     text_q.put(delta)
                 if _needs_web(text):
                     text_q.put(" مفيش مصدر مؤكد دلوقتي.")
@@ -2619,7 +2629,7 @@ def ensure_img():
 def ask_image(u, text, mime, b64):
     """صورة + سؤال للموديل، بمفتاح Gemini نفسه."""
     import bot as _b
-    sysmsg = chat_system(u, "text") + "\n" + IMAGE_RULES
+    sysmsg = chat_system_kb(u, "text", text) + "\n" + IMAGE_RULES
     body = {"system_instruction": {"parts": [{"text": sysmsg}]},
             "contents": [{"role": "user", "parts": [
                 {"text": text or "بص على الصورة دي وقوللي فيها إيه"},
@@ -2742,13 +2752,14 @@ def chat_text_stream(h, u, text):
             _needs_draw = False
         if not _needs_draw and _needs_web(text):
             r = _web_answer(text)
-            if r:
-                said.append(r)
-                _nd(h, {"t": "delta", "text": r})
+            if not r:
+                r = "ملقيتش مصدر موثوق للسعر ده دلوقتي، ومش هقولك رقم من الذاكرة. جرب تسألني كمان شوية."
+            said.append(r)
+            _nd(h, {"t": "delta", "text": r})
         if not said:
             held = ""
             opened = False
-            for delta in ask_stream(chat_system(u, "text"), text, 0.4, 700):
+            for delta in ask_stream(chat_system_kb(u, "text", text), text, 0.4, 700):
                 if not delta:
                     continue
                 said.append(delta)
@@ -2804,7 +2815,7 @@ def chat_answer(u, text, mode="text"):
             reply = ("ملقيتش مصدر موثوق دلوقتي للسعر ده، ومش هقولك رقم من الذاكرة. جرب تسألني كمان شوية أو قولي اسم الموقع اللي تثق فيه."
                      if mode != "voice" else "ملقيتش مصدر موثوق دلوقتي للسعر ده. جرب كمان شوية.")
         elif not reply and _ASK:
-            reply = clean_reply(_ASK(chat_system(u, mode), text, 0.4, 700) or "")
+            reply = clean_reply(_ASK(chat_system_kb(u, mode, text), text, 0.4, 700) or "")
         elif not reply:
             reply = "المحرك مش متاح دلوقتي. جرب بعد شوية."
     except Exception as e:
