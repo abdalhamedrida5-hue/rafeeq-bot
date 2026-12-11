@@ -192,7 +192,69 @@ def _tavily_probe(key, query="سعر الدولار مقابل الجنيه ال
     return True, ("البحث شغال: " + str(len(res)) + " نتيجة في " + str(secs) + " ث، أول مصدر " + dom)
 
 
-def settings_page(u, msg="", err="", tok=None, probe=None, updated=""):
+def _serper_probe(key, query="سعر الدولار مقابل الجنيه المصري النهاردة"):
+    """اختبار واحد حقيقي على Serper بالمفتاح المحفوظ. بيرجّع (نجح؟، رسالة)."""
+    if not key:
+        return False, "مفيش مفتاح محفوظ."
+    t0 = time.time()
+    try:
+        body = {"q": query[:200], "num": 3, "hl": "ar", "gl": "eg"}
+        req = urllib.request.Request(
+            "https://google.serper.dev/search", json.dumps(body).encode(),
+            {"Content-Type": "application/json", "X-API-KEY": key})
+        with urllib.request.urlopen(req, timeout=12) as r:
+            d = json.loads(r.read().decode("utf-8", "replace"))
+    except Exception as e:
+        code = getattr(e, "code", None)
+        if code in (401, 403):
+            return False, "Serper رفض المفتاح (كود " + str(code) + "). اتأكد إنك ناسخه كامل."
+        if code:
+            return False, "Serper رجّع خطأ " + str(code) + ". جرّب تاني بعد شوية."
+        return False, "مش قادر أوصل لـ Serper: " + type(e).__name__
+    res = d.get("organic") or []
+    secs = round(time.time() - t0, 2)
+    if not res:
+        return False, "Serper ردّ من غير نتايج (" + str(secs) + " ث)."
+    dom = ""
+    try:
+        dom = urllib.parse.urlparse(res[0].get("link") or "").hostname or ""
+    except Exception:
+        dom = ""
+    return True, ("البحث شغال: " + str(len(res)) + " نتيجة في " + str(secs) + " ث، أول مصدر " + dom)
+
+
+def _key_card(which, title, hint, placeholder, key, probe=None, updated=""):
+    if key:
+        state = ('<p>الحالة: <span class="badge ok">محفوظ</span> &nbsp;'
+                 '<span class="muted" dir="ltr">' + html.escape(_mask(key)) + '</span></p>')
+        if updated:
+            state += '<p class="muted">آخر تحديث: ' + html.escape(updated) + '</p>'
+    else:
+        state = '<p>الحالة: <span class="muted">مش محطوط</span></p>'
+    probebox = ''
+    if probe:
+        ok, txt = probe
+        probebox = ('<div style="border:1px solid ' + ('#238636' if ok else '#9e6a03') + ';background:'
+                    + ('#0f2417' if ok else '#2d2100') + ';border-radius:10px;padding:9px 12px;margin:8px 0"><b>'
+                    + html.escape(txt) + '</b></div>')
+    hid = ('<input type="hidden" name="_csrf" value="__CSRF__">'
+           '<input type="hidden" name="which" value="' + which + '">')
+    return (
+        '<div class="card"><h2>' + title + '</h2><p class="muted">' + hint + '</p>' + state + probebox +
+        '<form method="POST" action="/app/settings" autocomplete="off">' + hid +
+        '<input name="' + which + '_key" type="text" dir="ltr" inputmode="text" autocapitalize="off" '
+        'autocorrect="off" spellcheck="false" placeholder="' + placeholder + '" autocomplete="off" '
+        'style="font-size:16px;padding:14px">'
+        '<button class="btn blue" name="action" value="save" style="margin-top:10px;width:100%;padding:14px">احفظ المفتاح</button>'
+        '</form>'
+        '<form method="POST" action="/app/settings" style="margin-top:8px">' + hid +
+        '<button class="btn" name="action" value="test" style="width:100%;padding:12px">جرّب المفتاح ده</button></form>'
+        '<form method="POST" action="/app/settings" style="margin-top:8px">' + hid +
+        '<button class="btn alt" name="action" value="clear" style="width:100%">امسح المفتاح</button></form>'
+        '</div>')
+
+
+def settings_page(u, msg="", err="", tok=None, probe=None, probe_which="tavily", updated=""):
     key = setting_get("tavily_key")
     notice = ""
     if err:
@@ -211,33 +273,19 @@ def settings_page(u, msg="", err="", tok=None, probe=None, updated=""):
         ok, txt = probe
         color = "#238636" if ok else "#9e6a03"
         probebox = ('<div class="card" style="border-color:' + color + '"><b>' + html.escape(txt) + "</b></div>")
-    body = (notice + probebox + """
+    tkey = setting_get("tavily_key")
+    skey = setting_get("serper_key")
+    body = (notice
+            + _key_card("tavily", "مفتاح البحث (Tavily)",
+                        "الصق مفتاح Tavily هنا. بيتحفظ في قاعدة بيانات رفيق وبيستخدمه البحث الأول.",
+                        "tvly-...", tkey, probe if probe_which == "tavily" else None, updated)
+            + _key_card("serper", "مفتاح Serper",
+                        "الصق مفتاح Serper هنا. بيشتغل تلقائي لو Tavily وقف أو خلص رصيده.",
+                        "serper-...", skey, probe if probe_which == "serper" else None, updated)
+            + """
 <div class="card">
-  <h2>مفتاح البحث (Tavily)</h2>
-  <p class="muted">الصق المفتاح هنا. بيتحفظ في قاعدة بيانات رفيق وبيستخدمه البحث علشان يجيب نتايج بمصدر.</p>
-  """ + state + """
-  <form method="POST" action="/app/settings" autocomplete="off">
-    <input type="hidden" name="_csrf" value="__CSRF__">
-    <input name="tavily_key" type="text" dir="ltr" inputmode="text" autocapitalize="off" autocorrect="off"
-           spellcheck="false" placeholder="tvly-..." autocomplete="off"
-           style="font-size:16px;padding:14px">
-    <button class="btn blue" name="action" value="save" style="margin-top:10px;width:100%;padding:14px">احفظ المفتاح</button>
-  </form>
-  <form method="POST" action="/app/settings" style="margin-top:8px">
-    <input type="hidden" name="_csrf" value="__CSRF__">
-    <button class="btn alt" name="action" value="clear" style="width:100%">امسح المفتاح</button>
-  </form>
-</div>
-<div class="card">
-  <h2>اختبار البحث</h2>
-  <p class="muted">بيجرّب المفتاح المحفوظ بسؤال واحد حقيقي وبيقول لك رجّع كام نتيجة وفي كام ثانية.</p>
-  <form method="POST" action="/app/settings">
-    <input type="hidden" name="_csrf" value="__CSRF__">
-    <button class="btn" name="action" value="test" style="width:100%;padding:14px">جرّب دلوقتي</button>
-  </form>
-</div>
-<div class="card">
-  <p class="muted">المفتاح مش بيظهر كامل لأي حد — لا في الصفحة ولا في الردود ولا في اللوجز. اللي بيظهر آخر 4 حروف بس.</p>
+  <p class="muted">المفاتيح مش بتظهر كاملة لأي حد — لا في الصفحة ولا في الردود ولا في اللوجز. اللي بيظهر آخر 4 حروف بس.
+  الترتيب: Tavily الأول، ولو فشل يتحوّل لـ Serper في نفس الطلب، ولو الاتنين فشلوا يرجع للبحث المجاني القديم.</p>
   <p><a class="btn" href="/app">رجوع للوحة</a></p>
 </div>
 """)
@@ -3526,24 +3574,30 @@ def _handle(h, method, path, raw):
             _respond(h, 200, settings_page(u, err="الجلسة قديمة، حاول تاني.", tok=t))
             return True
         act = (form.get("action") or js.get("action") or "save").strip()
+        which = (form.get("which") or js.get("which") or "tavily").strip()
+        if which not in ("tavily", "serper"):
+            which = "tavily"
+        skey = which + "_key"
+        probe_fn = _serper_probe if which == "serper" else _tavily_probe
+        label = "Serper" if which == "serper" else "Tavily"
         if act == "clear":
-            setting_set("tavily_key", "")
-            audit(u["email"], "settings_clear", "tavily_key")
-            _respond(h, 200, settings_page(u, msg="اتمسح. البحث رجع للطريقة القديمة.", tok=t))
+            setting_set(skey, "")
+            audit(u["email"], "settings_clear", skey)
+            _respond(h, 200, settings_page(u, msg="اتمسح مفتاح " + label + ".", tok=t))
             return True
         if act == "test":
-            ok, txt = _tavily_probe(setting_get("tavily_key"))
-            audit(u["email"], "settings_test", "tavily_key", {"ok": ok})
-            _respond(h, 200, settings_page(u, tok=t, probe=(ok, txt)))
+            ok, txt = probe_fn(setting_get(skey))
+            audit(u["email"], "settings_test", skey, {"ok": ok})
+            _respond(h, 200, settings_page(u, tok=t, probe=(ok, txt), probe_which=which))
             return True
-        key = (form.get("tavily_key") or js.get("tavily_key") or "").strip()
+        key = (form.get(skey) or js.get(skey) or "").strip()
         if len(key) < 12 or len(key) > 200 or any(c.isspace() for c in key):
             _respond(h, 200, settings_page(
-                u, err="المفتاح شكله مش مظبوط. انسخه كامل من صفحة Tavily من غير مسافات.", tok=t))
+                u, err="المفتاح شكله مش مظبوط. انسخه كامل من صفحة " + label + " من غير مسافات.", tok=t))
             return True
-        setting_set("tavily_key", key)
-        audit(u["email"], "settings_save", "tavily_key", {"len": len(key), "tail": key[-4:]})
-        _respond(h, 200, settings_page(u, msg="اتحفظ. جرّب الاختبار تحت علشان نتأكد إنه شغال.", tok=t))
+        setting_set(skey, key)
+        audit(u["email"], "settings_save", skey, {"len": len(key), "tail": key[-4:]})
+        _respond(h, 200, settings_page(u, msg="اتحفظ مفتاح " + label + ".", tok=t))
         return True
 
     if method == "GET" and path == "/app/memory":
