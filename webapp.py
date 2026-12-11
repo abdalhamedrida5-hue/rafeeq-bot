@@ -970,7 +970,7 @@ async function sendText(){
       const st=await rd.read(); if(st.done) break;
       buf+=dec.decode(st.value,{stream:true});
       let i;
-      while((i=buf.indexOf('\n'))>=0){
+      while((i=buf.indexOf(String.fromCharCode(10)))>=0){
         const line=buf.slice(0,i); buf=buf.slice(i+1);
         if(!line.trim()) continue;
         let ev=null; try{ ev=JSON.parse(line); }catch(_){ continue; }
@@ -982,7 +982,7 @@ async function sendText(){
     if(!got) wait.textContent='مش عارف أرد دلوقتي.';
   }catch(err){
     const why=(err&&err.name==='AbortError')?'الرد اتأخر أوي. جرب تاني.':'الشبكة وقعت أو النت قطع. جرب تاني.';
-    if(!got){ wait.remove(); errBox(why); } else { say(wait, wait.textContent+'\n(الرد اتقطع — '+why+')'); }
+    if(!got){ wait.remove(); errBox(why); } else { say(wait, wait.textContent+String.fromCharCode(10)+'(الرد اتقطع — '+why+')'); }
   }finally{ clearTimeout(killer); sb.disabled=false; }
 }
 const cmpForm=document.getElementById('cmpform');
