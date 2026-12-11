@@ -1202,6 +1202,64 @@ def tavily_key_source():
     return "db" if tavily_key() else "none"
 
 
+SERPER_ENV = (os.environ.get("SERPER_API_KEY") or "").strip()
+_PROV = {"tav_dead_until": 0.0, "last": ""}
+
+
+def serper_key():
+    """مفتاح Serper: متغير البيئة أولاً، وإلا اللي المالك حفظه في إعدادات رفيق."""
+    if SERPER_ENV:
+        return SERPER_ENV
+    try:
+        import webapp as _w
+        return (_w.setting_get("serper_key") or "").strip()
+    except Exception as e:
+        print("serper key err", type(e).__name__, str(e)[:80], flush=True)
+        return ""
+
+
+def serper_key_source():
+    if SERPER_ENV:
+        return "env"
+    return "db" if serper_key() else "none"
+
+
+def serper_search(q, limit=5, budget=3.0):
+    """بحث Serper (Google): بيرجّع (snips, hits, ok) بنفس شكل Tavily."""
+    key = serper_key()
+    if not key:
+        return [], [], False
+    box = {}
+    _t0 = time.time()
+
+    def _run():
+        try:
+            body = {"q": (q or "")[:400], "num": max(1, min(10, limit)), "hl": "ar", "gl": "eg"}
+            req = urllib.request.Request(
+                "https://google.serper.dev/search", json.dumps(body).encode(),
+                {"Content-Type": "application/json", "X-API-KEY": key})
+            with urllib.request.urlopen(req, timeout=max(1.5, budget)) as r:
+                box["d"] = json.loads(r.read().decode("utf-8", "replace"))
+        except Exception as e:
+            box["err"] = type(e).__name__
+            print("serper error", type(e).__name__, str(e)[:140], flush=True)
+
+    th = threading.Thread(target=_run, daemon=True)
+    th.start()
+    th.join(budget)
+    d = box.get("d") or {}
+    snips, hits = [], []
+    for it in (d.get("organic") or []):
+        u = (it.get("link") or "").strip()
+        if not u or _is_social(u):
+            continue
+        snips.append(((it.get("title") or u).strip(), u, (it.get("snippet") or "").strip()))
+        hits.append(((it.get("title") or u).strip(), u))
+    ok = bool(snips) and "err" not in box
+    print("serper", round(time.time() - _t0, 2), "s", len(snips), "results", flush=True)
+    return snips, hits, ok
+
+
 def tavily_search(q, limit=5, budget=3.0):
     """بحث Tavily: بيرجّع (snips, hits). snips=(عنوان، لينك، مقتطف) و hits=(عنوان، لينك)."""
     key = tavily_key()
@@ -1221,12 +1279,15 @@ def tavily_search(q, limit=5, budget=3.0):
             with urllib.request.urlopen(req, timeout=max(1.5, budget)) as r:
                 box["d"] = json.loads(r.read().decode("utf-8", "replace"))
         except Exception as e:
-            print("tavily error", type(e).__name__, str(e)[:140], flush=True)
+            box["bad"] = True
+            print("tavily error", type(e).__name__, str(getattr(e, "code", "") or "")[:4], str(e)[:120], flush=True)
 
     th = threading.Thread(target=_run, daemon=True)
     th.start()
     th.join(budget)
     d = box.get("d") or {}
+    if box.get("bad") or not d:
+        _PROV["tav_dead_until"] = time.time() + 300
     snips, hits = [], []
     for it in (d.get("results") or []):
         u = (it.get("url") or "").strip()
@@ -1255,17 +1316,37 @@ def search_web(q):
         if ans:
             print("search searx out", len(ans), flush=True)
             return ans, srcs
-    if tavily_key():
+    tried_tav = False
+    if tavily_key() and time.time() >= _PROV["tav_dead_until"]:
+        tried_tav = True
         t_snips, t_hits = tavily_search(q, 5, 3.0)
         if t_snips:
             ans, srcs = answer_from_snippets(q, t_snips, deadline=time.time() + 4.0)
             if ans:
+                _PROV["last"] = "tavily"
                 print("search tavily out", len(ans), flush=True)
                 return ans, srcs
             if t_hits:
                 ans, srcs = answer_from_pages(q, t_hits, deadline=time.time() + 3.0)
                 if ans:
+                    _PROV["last"] = "tavily"
                     print("search tavily pages out", len(ans), flush=True)
+                    return ans, srcs
+    if serper_key():
+        s_snips, s_hits, s_ok = serper_search(q, 5, 3.0)
+        if s_snips:
+            if tried_tav or _PROV["last"] == "tavily":
+                print("provider switched: tavily->serper", flush=True)
+            ans, srcs = answer_from_snippets(q, s_snips, deadline=time.time() + 4.0)
+            if ans:
+                _PROV["last"] = "serper"
+                print("search serper out", len(ans), flush=True)
+                return ans, srcs
+            if s_hits:
+                ans, srcs = answer_from_pages(q, s_hits, deadline=time.time() + 3.0)
+                if ans:
+                    _PROV["last"] = "serper"
+                    print("search serper pages out", len(ans), flush=True)
                     return ans, srcs
     hits, used = free_search_parallel(q, 2.5)
     if hits:
@@ -4838,6 +4919,8 @@ def health_info():
         "widget_daily_limit": WIDGET_DAILY,
         "search_provider": ("tavily" if tavily_key() else "brave"),
         "search_key_source": tavily_key_source(),
+        "serper_key_source": serper_key_source(),
+        "last_search_provider": (_PROV.get("last") or ""),
     }
 
 
