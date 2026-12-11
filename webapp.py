@@ -2558,6 +2558,8 @@ def voice_stream(h, u, js, gender):
         buf += delta
         chunk, buf = _cut_chunk(buf, first)
         if chunk:
+            if first:
+                chunk = clean_reply(chunk)
             said.append(chunk)
             pending.append(pool.submit(speak_with_fallback, chunk, gender))
             first = False
@@ -2711,6 +2713,15 @@ def drawing_reply(u, text):
             "DXF: /app/dl/" + tok + ".dxf\nPDF: /app/dl/" + tok + ".pdf")
 
 
+def clean_reply(text):
+    """يشيل لقب النداء من أول الرد (يا صاحبي/يا سيدي/يا معلم/يا عم)."""
+    try:
+        import textfmt
+        return textfmt.strip_vocative(text)
+    except Exception:
+        return text
+
+
 def chat_text_stream(h, u, text):
     """رد نصي متدفق: نفس بوابات الرد العادي، والنص بيوصل للمتصفح وهو بيتكتب."""
     t0 = time.time()
@@ -2735,10 +2746,22 @@ def chat_text_stream(h, u, text):
                 said.append(r)
                 _nd(h, {"t": "delta", "text": r})
         if not said:
+            held = ""
+            opened = False
             for delta in ask_stream(chat_system(u, "text"), text, 0.4, 700):
-                if delta:
-                    said.append(delta)
+                if not delta:
+                    continue
+                said.append(delta)
+                if opened:
                     _nd(h, {"t": "delta", "text": delta})
+                    continue
+                held += delta
+                if len(held.strip()) < 12:
+                    continue
+                opened = True
+                _nd(h, {"t": "delta", "text": clean_reply(held)})
+            if not opened and held.strip():
+                _nd(h, {"t": "delta", "text": clean_reply(held)})
     except Exception as e:
         print("text stream error", type(e).__name__, str(e)[:120], flush=True)
     reply = "".join(said).strip()
@@ -2781,7 +2804,7 @@ def chat_answer(u, text, mode="text"):
             reply = ("ملقيتش مصدر موثوق دلوقتي للسعر ده، ومش هقولك رقم من الذاكرة. جرب تسألني كمان شوية أو قولي اسم الموقع اللي تثق فيه."
                      if mode != "voice" else "ملقيتش مصدر موثوق دلوقتي للسعر ده. جرب كمان شوية.")
         elif not reply and _ASK:
-            reply = _ASK(chat_system(u, mode), text, 0.4, 700) or ""
+            reply = clean_reply(_ASK(chat_system(u, mode), text, 0.4, 700) or "")
         elif not reply:
             reply = "المحرك مش متاح دلوقتي. جرب بعد شوية."
     except Exception as e:
@@ -3280,7 +3303,7 @@ def _handle(h, method, path, raw):
                 q("INSERT INTO chat_images (user_id,mime,b64) VALUES (%s,%s,%s)", (u["id"], mime, b64))
             except Exception:
                 pass
-        reply = ask_image(u, text, mime, b64) or "مش قادر أشوف الصورة دلوقتي. جرب تبعتها تاني."
+        reply = clean_reply(ask_image(u, text, mime, b64) or "") or "مش قادر أشوف الصورة دلوقتي. جرب تبعتها تاني."
         try:
             q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'user',%s)",
               (u["id"], ("[صورة] " + text)[:500]))
