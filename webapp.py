@@ -1788,6 +1788,8 @@ CUSTOMER_SYSTEM = (
     "التنفيذ بدل اللف: لو محتاج معلومة حالية (سعر، مواصفات، توفر، خبر، ملف) دوّر بنفسك ورد بالنتيجة — ممنوع تقول للعميل «ابحث بنفسك» أو «جوجل محتاج تفاصيل أكتر». لو الحاجة مش من شغلك قولها في رد واحد: «مش هقدر أعمل كذا، أقرب حاجة أقدر أعملها كذا» وخلاص، وممنوع تفضل تتناقش أو تكرر نفس الكلام على أكتر من رد. "
     "لو مش قادر تعمل اللي طلبه، قول في جملة واحدة هادية إنك مش هتقدر تعمله، واعرض أقرب حاجة تقدر تعملها فعلاً. ممنوع تمامًا: أي كلام بيقلل من نفسك أو من طلبه، وممنوع تقول له يروح يستخدم برنامج تاني أو أداة AI تانية. "
     "ولو طلب حاجة ناقصة التفاصيل (زي «هاتها من جوجل» من غير موضوع)، اسأله سؤال واحد قصير عن الموضوع بالظبط — من غير أي تعليق على أسلوبه."
+    "قاعدة الأمان: أي طلب فحص أو اختبار أمان أو «اختراق» لموقع: مسموح بس لموقع العميل نفسه اللي يثبت ملكيته، وأي طلب على موقع مش بتاعه ارفضه في سطر واحد هادي وقول إنك بتشتغل على موقعه هو بس. "
+    "بعد أي موافقة: نفّذ على طول، أو اسأل سؤال واحد محدد عن التفاصيل الناقصة — وممنوع ترجع تسأل «نكمل في إيه؟» أو تعيد سؤال الموافقة بعد ما وافقت."
 )
 
 
@@ -2655,36 +2657,94 @@ def _dl_token():
     return uuid.uuid4().hex[:20]
 
 
+_SHAPE_WORDS = (
+    ("plate_holes", ("لوح بفتحات", "بلاطة بفتحات", "لوح فتحات", "plate with holes")),
+    ("bolt", ("سمار", "مسمار", "برغي", "برغى", "bolt", "screw")),
+    ("nut", ("صامولة", "صاموله", "nut")),
+    ("washer", ("واشر", "حلقة", "حلقه", "washer")),
+    ("pipe", ("ماسورة", "ماسوره", "انبوب", "أنبوب", "pipe", "tube")),
+    ("c_channel", ("قطاع", "كمرة", "c channel", "c-channel")),
+    ("bracket", ("زاوية", "bracket")),
+    ("frame", ("اطار", "إطار", "frame")),
+    ("plate", ("لوح", "بلاطة", "plate")),
+)
+
+_LABELS = (("d1", ("قطر داخلي", "القطر الداخلي", "قطر داخلى")),
+           ("d2", ("قطر خارجي", "القطر الخارجي", "قطر خارجى")),
+           ("hd", ("قطر الفتحة", "قطر الفتحات", "قطر الثقب")),
+           ("d", ("قطر", "القطر")),
+           ("L", ("طول", "الطول")),
+           ("t", ("سمك", "السمك", "تخانة")),
+           ("w", ("عرض", "العرض")),
+           ("h", ("ارتفاع", "الارتفاع", "إرتفاع")),
+           ("n", ("عدد", "العدد")),
+           ("pitch", ("مسافة", "المسافة", "مسافات", "المسافات")))
+
+
 def want_drawing(text):
-    """لو الطلب رسمة: (kind, dims) لشكل مدعوم، أو ("unsupported", {}) لو مش مدعوم، وإلا None."""
+    """لو الطلب رسمة: (kind, dims) لشكل مدعوم، أو ("unsupported", {})، وإلا None."""
+    import re as _re
     t = (text or "").lower()
     intent = any(k in t for k in ("رسمة", "رسمه", "ارسم", "إرسم", "dxf", "اوتوكاد", "أوتوكاد",
                                   "autocad", "ملف رسم", "ورقة رسم"))
-    import re as _re
+    kind = None
+    for k, words in _SHAPE_WORDS:
+        if any(w in t for w in words):
+            kind = k
+            break
     nums = [float(x) for x in _re.findall(r"\d+(?:\.\d+)?", t)]
     nums = [n for n in nums if n > 0]
-    kind = None
-    if "قطاع" in t or "كمرة" in t or "c channel" in t or "c-channel" in t:
-        kind = "c_channel"
-    elif "زاوية" in t or "bracket" in t:
-        kind = "bracket"
-    elif "اطار" in t or "إطار" in t or "frame" in t:
-        kind = "frame"
-    elif "لوح" in t or "plate" in t or "بلاطة" in t:
+    labeled = {}
+    for key, words in _LABELS:
+        for w in words:
+            m = _re.search(w + r"\s*[:=]?\s*(\d+(?:\.\d+)?)", t)
+            if m:
+                try:
+                    labeled[key] = float(m.group(1))
+                except Exception:
+                    pass
+                break
+    if kind == "plate_holes" and "لوح" in t and not ("فتحات" in t or "فتحة" in t or "ثقوب" in t):
         kind = "plate"
-    if kind and len(nums) >= 1:
-        if kind == "c_channel":
-            d = {"h": nums[0], "b": nums[1] if len(nums) > 1 else 50.0, "t": nums[2] if len(nums) > 2 else 3.0}
-        elif kind == "bracket":
-            d = {"a": nums[0], "b": nums[1] if len(nums) > 1 else nums[0], "t": nums[2] if len(nums) > 2 else 3.0}
-        elif kind == "frame":
-            d = {"w": nums[0], "h": nums[1] if len(nums) > 1 else nums[0], "t": nums[2] if len(nums) > 2 else 5.0}
-        else:
-            d = {"w": nums[0], "h": nums[1] if len(nums) > 1 else nums[0]}
-        return kind, d
-    if intent or kind:
-        return "unsupported", {}
-    return None
+    if not kind:
+        if intent:
+            return "unsupported", {}
+        return None
+    def pick(key, idx, default=None):
+        if key in labeled:
+            return labeled[key]
+        if idx is not None and len(nums) > idx:
+            return nums[idx]
+        return default
+    if kind == "bolt":
+        d = pick("d", 0, 8.0); L = pick("L", 1, 40.0)
+        return kind, {"d": d, "L": L}
+    if kind == "nut":
+        d = pick("d", 0, 8.0); s = pick("t", 1, round(d * 0.8, 2))
+        return kind, {"d": d, "s": s}
+    if kind == "washer":
+        d1 = pick("d1", 0, 8.0); d2 = pick("d2", 1, d1 * 2)
+        if "d2" not in labeled and len(nums) > 1 and "d1" in labeled:
+            d2 = nums[0]
+        return kind, {"d1": d1, "d2": max(d2, d1 + 1)}
+    if kind == "pipe":
+        D = pick("d2", 0, 50.0); t2 = pick("t", 1, 3.0); L = pick("L", 2, 100.0)
+        return kind, {"D": D, "t": t2, "L": L}
+    if kind == "plate_holes":
+        w = pick("w", 0, 200.0); h = pick("h", 1, 100.0)
+        n = int(pick("n", 2, 4)); hd = pick("hd", 3, 8.0); pitch = pick("pitch", 4, None)
+        return kind, {"w": w, "h": h, "n": n, "hd": hd, "pitch": pitch}
+    if kind == "c_channel":
+        h2 = pick("h", 0, 120.0); b = pick("b", 1, 50.0); t2 = pick("t", 2, 3.0)
+        return kind, {"h": h2, "b": b, "t": t2}
+    if kind == "bracket":
+        a = pick("w", 0, 80.0); b = pick("h", 1, 60.0); t2 = pick("t", 2, 3.0)
+        return kind, {"a": a, "b": b, "t": t2}
+    if kind == "frame":
+        w = pick("w", 0, 300.0); h = pick("h", 1, 200.0); t2 = pick("t", 2, 5.0)
+        return kind, {"w": w, "h": h, "t": t2}
+    w = pick("w", 0, 300.0); h = pick("h", 1, w)
+    return "plate", {"w": w, "h": h}
 
 
 def make_drawing(kind, dims):
@@ -2719,14 +2779,23 @@ def drawing_reply(u, text):
         return None
     kind, dims = w
     if kind == "unsupported":
-        return ("مش هقدر أرسم الحاجة دي. أنا بطلع ملفات DXF و PDF لأربع أشكال بس: لوح مستطيل، إطار، "
-                "قطاع C، زاوية L. ابعتلي النوع والأبعاد بالمليمتر وأنا أطلعلك الملفات على طول.")
+        try:
+            import shapes
+            lst = shapes.supported_text()
+        except Exception:
+            lst = "لوح مستطيل، إطار، قطاع C، زاوية L، سمار/برغي، صامولة، واشر/حلقة، ماسورة، لوح بفتحات"
+        return ("مش هقدر أرسم الحاجة دي. الأشكال اللي بطلعها: " + lst +
+                ". ابعتلي النوع والأبعاد بالمليمتر وأنا أطلعلك DXF و PDF على طول.")
     made = make_drawing(kind, dims)
     if not made:
         return ("مش قادر أطلع الملف ده دلوقتي. الأشكال اللي أقدر أرسمها: لوح مستطيل، إطار، قطاع C، زاوية L — "
                 "ابعتلي النوع والأبعاد بالمليمتر.")
     tok, base = made
-    title = {"c_channel": "قطاع C", "bracket": "زاوية L", "frame": "إطار", "plate": "لوح مستطيل"}.get(kind, kind)
+    try:
+        import shapes as _sh
+        title = _sh.SHAPE_LABELS.get(kind, kind)
+    except Exception:
+        title = kind
     dims_txt = " × ".join("%g" % v for v in dims.values())
     return ("تمام، عملتلك " + title + " " + dims_txt + " ملم.\n"
             "DXF: /app/dl/" + tok + ".dxf\nPDF: /app/dl/" + tok + ".pdf")
