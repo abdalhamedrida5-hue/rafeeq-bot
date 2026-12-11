@@ -19,6 +19,7 @@ import threading
 import traceback
 import urllib.parse
 import urllib.request
+import uuid
 
 CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
 SECRET = os.environ.get("SESSION_SECRET", "").strip()
@@ -1039,8 +1040,10 @@ function imgBubble(url){
 }
 function b64Of(file){ return new Promise((res,rej)=>{ const fr=new FileReader();
   fr.onload=()=>{ const s=String(fr.result||''); res(s.slice(s.indexOf(',')+1)); }; fr.onerror=rej; fr.readAsDataURL(file); }); }
+let sendingImage=false;
 async function sendImage(file){
-  if(!file) return;
+  if(!file || sendingImage) return;
+  sendingImage=true;
   const url=URL.createObjectURL(file);
   imgBubble(url);
   const wait=typing(); imst.textContent='ببعت الصورة…';
@@ -1054,7 +1057,7 @@ async function sendImage(file){
     const d=await r.json().catch(()=>({}));
     say(wait, d.reply||d.error||'مش قادر أشوف الصورة دلوقتي.');
   }catch(e){ wait.remove(); errBox('الصورة مبعتتش. جرب تاني.'); }
-  imst.textContent='';
+  imst.textContent=''; sendingImage=false;
 }
 camIn.addEventListener('change', e=>{ const f=e.target.files&&e.target.files[0]; e.target.value=''; sendImage(f); });
 galIn.addEventListener('change', e=>{ const f=e.target.files&&e.target.files[0]; e.target.value=''; sendImage(f); });
@@ -1780,6 +1783,9 @@ CUSTOMER_SYSTEM = (
     "ممنوع تمامًا تقول إن الإثبات مش محتاج أو إن الشغل عادي من غيره، وممنوع تبدأ الشغل حتى لو العميل قال إنه هيبعت الإثبات بعدين. "
     "لكن السؤال العام زي «إزاي أعمل باك أب للموبايل؟» أو «إزاي أفلش جهازي؟» من غير جهاز معيّن ومن غير ما تطلب منه خطوات على جهازه، ده سؤال تقني عادي: جاوبه بالخطوات من غير أي طلب إثبات. "
     "وجملة «الحاجة دي لصاحب النشاط بس» ممنوعة تمامًا جوه أي رد تقني — دي للإجراءات الإدارية اللي بتخص صاحب النشاط بس."
+    "الأسلوب: انت زميل مصري محترم وهادي وشاطر — دافي وقصير، وممنوع الهزار مع العميل: ممنوع «يا عم»، ممنوع تعلّق على كلامه، ممنوع تضحك عليه أو تقول «شكلك بتلخبط»، وممنوع تنادي عليه بأي لقب غريب. لو كلامه مش واضح اسأله سؤال واحد قصير بكلام عادي. "
+    "التنفيذ بدل اللف: لو محتاج معلومة حالية (سعر، مواصفات، توفر، خبر، ملف) دوّر بنفسك ورد بالنتيجة — ممنوع تقول للعميل «ابحث بنفسك» أو «جوجل محتاج تفاصيل أكتر». لو الحاجة مش من شغلك قولها في رد واحد: «مش هقدر أعمل كذا، أقرب حاجة أقدر أعملها كذا» وخلاص، وممنوع تفضل تتناقش أو تكرر نفس الكلام على أكتر من رد. "
+    "متقولش للعميل إنك «مساعد تقني مش رسام» ولا أي جملة بتقلل من اللي بيطلبه؛ لو مش قادر تطلع الملف قول أقرب حاجة تقدر تعملها."
 )
 
 
@@ -1847,9 +1853,14 @@ def _needs_web(text):
     t = (text or "").strip().lower()
     if not t:
         return False
-    if any(w in t for w in _FACT_WORDS):
+    if len(t.split()) > 25:
+        return False
+    q = ("؟" in t) or ("?" in t) or any(v in t for v in ("بكام", "بكم", "كام", "ايه", "إيه", "عايز اعرف",
+                                                          "عاوز اعرف", "قولي", "قولى", "احسن", "أحسن",
+                                                          "افضل", "أفضل", "ارخص", "أرخص", "سعر", "متاح", "متوفر"))
+    if any(w in t for w in _FACT_WORDS) and q:
         return True
-    return any(v in t for v in _FACT_VERBS) and any(k in t for k in _FACT_THINGS)
+    return any(v in t for v in _FACT_VERBS) and any(k in t for k in _FACT_THINGS) and q
 
 
 def _web_answer(text, voice=False):
@@ -2623,6 +2634,81 @@ def ask_image(u, text, mime, b64):
     return ""
 
 
+_DL_DIR = "/tmp/rafeeq_dl"
+
+
+def _dl_token():
+    return uuid.uuid4().hex[:20]
+
+
+def want_drawing(text):
+    """لو الطلب رسمة/ملف أوتوكاد: نرجّع (kind, dims) وإلا None."""
+    t = (text or "").lower()
+    keys = ("dxf", "اوتوكاد", "أوتوكاد", "autocad", "رسمة", "رسمه", "ارسم", "إرسم", "قطاع", "كمرة", "زاوية", "اطار", "إطار", "لوح", "صاج")
+    if not any(k in t for k in keys):
+        return None
+    import re as _re
+    nums = [float(x) for x in _re.findall(r"\d+(?:\.\d+)?", t)]
+    nums = [n for n in nums if n > 0]
+    if not nums:
+        return None
+    if "قطاع" in t or "كمرة" in t or "c channel" in t or "c-channel" in t:
+        kind = "c_channel"
+        d = {"h": nums[0], "b": nums[1] if len(nums) > 1 else 50.0, "t": nums[2] if len(nums) > 2 else 3.0}
+    elif "زاوية" in t or "bracket" in t:
+        kind = "bracket"
+        d = {"a": nums[0], "b": nums[1] if len(nums) > 1 else nums[0], "t": nums[2] if len(nums) > 2 else 3.0}
+    elif "اطار" in t or "إطار" in t or "frame" in t:
+        kind = "frame"
+        d = {"w": nums[0], "h": nums[1] if len(nums) > 1 else nums[0], "t": nums[2] if len(nums) > 2 else 5.0}
+    else:
+        kind = "plate"
+        d = {"w": nums[0], "h": nums[1] if len(nums) > 1 else nums[0]}
+    return kind, d
+
+
+def make_drawing(kind, dims):
+    """يبني DXF + PDF ويرجّع (token, base, urls) أو None."""
+    try:
+        import shapes
+        segs, texts, base = shapes.build(kind, dims)
+        dxf = shapes.dxf_lines(segs, texts)
+        label = " ".join("%s %g" % (k.upper(), v) for k, v in dims.items())
+        pdf = shapes.pdf_sheet(segs, kind.replace("_", " ").upper(), label)
+    except Exception as e:
+        print("drawing error", type(e).__name__, str(e)[:120], flush=True)
+        return None
+    try:
+        import os as _os
+        _os.makedirs(_DL_DIR, exist_ok=True)
+        tok = _dl_token()
+        with open(_DL_DIR + "/" + tok + ".dxf", "w", encoding="utf-8") as f:
+            f.write(dxf)
+        with open(_DL_DIR + "/" + tok + ".pdf", "wb") as f:
+            f.write(pdf)
+    except Exception as e:
+        print("drawing save error", type(e).__name__, str(e)[:120], flush=True)
+        return None
+    return tok, base
+
+
+def drawing_reply(u, text):
+    """رد الرسمة: ملفات جاهزة في سطر واحد، من غير شرح."""
+    w = want_drawing(text)
+    if not w:
+        return None
+    kind, dims = w
+    made = make_drawing(kind, dims)
+    if not made:
+        return ("مش قادر أطلع الملف ده دلوقتي. الأشكال اللي أقدر أرسمها: لوح مستطيل، إطار، قطاع C، زاوية L — "
+                "ابعتلي النوع والأبعاد بالمليمتر.")
+    tok, base = made
+    title = {"c_channel": "قطاع C", "bracket": "زاوية L", "frame": "إطار", "plate": "لوح مستطيل"}.get(kind, kind)
+    dims_txt = " × ".join("%g" % v for v in dims.values())
+    return ("تمام يا معلم، عملتلك " + title + " " + dims_txt + " ملم.\n"
+            "DXF: /app/dl/" + tok + ".dxf\nPDF: /app/dl/" + tok + ".pdf")
+
+
 def chat_text_stream(h, u, text):
     """رد نصي متدفق: نفس بوابات الرد العادي، والنص بيوصل للمتصفح وهو بيتكتب."""
     t0 = time.time()
@@ -2634,7 +2720,14 @@ def chat_text_stream(h, u, text):
         return True
     said = []
     try:
-        if _needs_web(text):
+        dr = drawing_reply(u, text)
+        if dr:
+            said.append(dr)
+            _nd(h, {"t": "delta", "text": dr})
+            _needs_draw = True
+        else:
+            _needs_draw = False
+        if not _needs_draw and _needs_web(text):
             r = _web_answer(text)
             if r:
                 said.append(r)
@@ -3134,6 +3227,25 @@ def _handle(h, method, path, raw):
                 except Exception:
                     pass
         _redirect(h, "/app/memory")
+        return True
+
+    if method == "GET" and path.startswith("/app/dl/"):
+        if not u:
+            _redirect(h, "/")
+            return True
+        name = path.split("/app/dl/", 1)[1]
+        if "/" in name or ".." in name:
+            _respond(h, 404, "not found", "text/plain; charset=utf-8")
+            return True
+        full = _DL_DIR + "/" + name
+        try:
+            with open(full, "rb") as f:
+                data = f.read()
+        except Exception:
+            _respond(h, 404, "الملف مش موجود. اطلب الرسمة تاني.", "text/plain; charset=utf-8")
+            return True
+        mime = "application/pdf" if name.endswith(".pdf") else "application/dxf"
+        _respond(h, 200, data, mime, headers={"Content-Disposition": 'attachment; filename="' + name + '"'})
         return True
 
     if method == "POST" and path == "/app/chat/image":
