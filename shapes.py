@@ -30,6 +30,73 @@ def _rect(x, y, w, h):
     return [(x, y, x + w, y), (x + w, y, x + w, y + h), (x + w, y + h, x, y + h), (x, y + h, x, y)]
 
 
+def _circle(cx, cy, r, n=36):
+    import math as _m
+    pts = [(cx + r * _m.cos(2 * _m.pi * i / n), cy + r * _m.sin(2 * _m.pi * i / n)) for i in range(n)]
+    pts.append(pts[0])
+    return [(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]) for i in range(len(pts) - 1)]
+
+
+def _poly(pts):
+    return [(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]) for i in range(len(pts) - 1)]
+
+
+def bolt(d, L, head_w=None, head_h=None):
+    """سمار/برغي منظر جانبي: رأس سداسي مبسط + جسم + خطوط القلاووظ."""
+    hw = head_w or round(d * 1.6, 2)
+    hh = head_h or round(d * 0.7, 2)
+    segs = _rect(0, -hh, hw, hh)          # الرأس
+    segs += _rect(hw, -d / 2.0, L, d)     # الجسم
+    # خطوط القلاووظ (خطين رفيعين على طول الجسم)
+    segs += [(hw, -d / 6.0, hw + L, -d / 6.0), (hw, d / 6.0, hw + L, d / 6.0)]
+    texts = [(hw + L / 2 - 6, d, 5, "L %.0f" % L), (hw + 4, -d / 2 - 10, 5, "d %.1f" % d),
+             (0, -hh - 10, 4, "head %.1f" % hw)]
+    return segs, texts, "bolt_M%gx%g" % (d, L)
+
+
+def nut(d, s):
+    """صامولة سداسية: عرضAcross flats = 1.6d تقريبًا + ثقب."""
+    import math as _m
+    af = round(d * 1.6, 2)
+    r = af / _m.cos(_m.pi / 6) / 2.0
+    pts = [(r * _m.cos(_m.pi / 6 + i * _m.pi / 3), r * _m.sin(_m.pi / 6 + i * _m.pi / 3)) for i in range(6)]
+    pts.append(pts[0])
+    segs = _poly(pts) + _circle(0, 0, d / 2.0, 24)
+    texts = [(r + 6, 0, 5, "AF %.1f" % af), (0, -r - 12, 4, "s %.1f" % s)]
+    return segs, texts, "nut_M%g_s%g" % (d, s)
+
+
+def washer(d1, d2, t=1.5):
+    """واشر/حلقة: قطر داخلي وخارجي."""
+    segs = _circle(0, 0, d2 / 2.0, 36) + _circle(0, 0, d1 / 2.0, 36)
+    texts = [(d2 / 2 + 6, 0, 5, "OD %.1f" % d2), (0, -d2 / 2 - 12, 4, "ID %.1f  t %.1f" % (d1, t))]
+    return segs, texts, "washer_%gx%g" % (d1, d2)
+
+
+def pipe(D, t, L):
+    """ماسورة منظر جانبي: مستطيل خارجي + داخلي + مقطع دائري."""
+    segs = _rect(0, 0, L, D)
+    segs += _rect(0, t, L, D - 2 * t)
+    segs += _circle(D / 2.0, 0, D / 2.0, 24)[:0]   # مقطع جانبي بسيط
+    texts = [(L / 2 - 6, D + 6, 5, "L %.0f" % L), (L + 6, D / 2, 5, "OD %.1f" % D),
+             (L + 6, D / 2 - 10, 4, "t %.1f" % t)]
+    return segs, texts, "pipe_%gx%g_t%g" % (D, L, t)
+
+
+def plate_holes(w, h, n, hd, pitch=None):
+    """لوح بفتحات: صف فتحات على خط المنتصف."""
+    n = max(1, int(n))
+    p = pitch if pitch else (w / (n + 1.0))
+    segs = _rect(0, 0, w, h)
+    cy = h / 2.0
+    for i in range(n):
+        cx = p * (i + 1)
+        segs += _circle(cx, cy, hd / 2.0, 24)
+    texts = [(w / 2 - 10, h + 8, 5, "%.0f x %.0f" % (w, h)),
+             (w / 2 - 10, -12, 4, "%d holes d%.1f pitch %.0f" % (n, hd, p))]
+    return segs, texts, "plate_%gx%g_%dholes" % (w, h, n)
+
+
 def plate(w, h):
     """لوح مستطيل: العرض والطول بالمليمتر."""
     segs = _rect(0, 0, w, h)
@@ -68,7 +135,23 @@ SHAPES = {
     "frame": ("إطار", ("w", "h", "t")),
     "c_channel": ("قطاع C", ("h", "b", "t")),
     "bracket": ("زاوية L", ("a", "b", "t")),
+    "bolt": ("سمار/برغي", ("d", "L")),
+    "nut": ("صامولة", ("d", "s")),
+    "washer": ("واشر/حلقة", ("d1", "d2")),
+    "pipe": ("ماسورة", ("D", "t", "L")),
+    "plate_holes": ("لوح بفتحات", ("w", "h", "n", "hd")),
 }
+
+SHAPE_LABELS = {
+    "plate": "لوح مستطيل", "frame": "إطار", "c_channel": "قطاع C", "bracket": "زاوية L",
+    "bolt": "سمار/برغي", "nut": "صامولة", "washer": "واشر/حلقة", "pipe": "ماسورة",
+    "plate_holes": "لوح بفتحات",
+}
+
+
+def supported_text():
+    """قايمة الأشكال المدعومة — بتتكتب في رسالة الرفض عشان تفضل مطابقة."""
+    return "، ".join(SHAPE_LABELS.values())
 
 
 def build(kind, dims):
@@ -82,6 +165,16 @@ def build(kind, dims):
         return c_channel(dims["h"], dims["b"], dims.get("t", 3))
     if k == "bracket":
         return bracket(dims["a"], dims["b"], dims.get("t", 3))
+    if k == "bolt":
+        return bolt(dims["d"], dims["L"], dims.get("head_w"), dims.get("head_h"))
+    if k == "nut":
+        return nut(dims["d"], dims.get("s", round(dims["d"] * 0.8, 2)))
+    if k == "washer":
+        return washer(dims["d1"], dims["d2"], dims.get("t", 1.5))
+    if k == "pipe":
+        return pipe(dims["D"], dims.get("t", 3), dims["L"])
+    if k == "plate_holes":
+        return plate_holes(dims["w"], dims["h"], dims.get("n", 4), dims.get("hd", 8), dims.get("pitch"))
     raise ValueError("shape")
 
 
