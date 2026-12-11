@@ -880,6 +880,10 @@ body{background:#0b0f14;color:#e6edf3;font-family:system-ui,-apple-system,'Segoe
 .recbar .hint{color:#8b949e;font-size:13px;margin-inline-start:auto}
 .vpick{flex:none;display:flex;align-items:center;gap:8px;padding:6px 12px 10px;color:#8b949e;font-size:12px;background:#0f151d}
 .vpick select{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:8px;padding:4px 8px;font-family:inherit}
+.tdots{display:inline-flex;gap:4px;align-items:center;padding:3px 0}
+.tdot{width:6px;height:6px;border-radius:50%;background:#8b949e;animation:td 1s infinite}
+.tdot:nth-child(2){animation-delay:.15s}.tdot:nth-child(3){animation-delay:.3s}
+@keyframes td{50%{opacity:.25}}
 </style></head><body>
 <div class="hd"><div class="av">ر</div><div><div class="nm">رفيق</div><div class="st" id="stt">متصل</div></div>
 <a class="back" href="/app">رجوع للوحة</a></div>
@@ -906,6 +910,17 @@ document.getElementById('vg').value = "__VOICE__";
 const I_PLAY = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>';
 const I_PAUSE = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor"/></svg>';
 function add(cls){const d=document.createElement('div');d.className='msg '+cls;chat.appendChild(d);chat.scrollTop=chat.scrollHeight;return d;}
+function typing(){const d=add('bot');d.innerHTML='<span class="tdots"><span class="tdot"></span><span class="tdot"></span><span class="tdot"></span></span>';return d;}
+async function loadHistory(){
+  try{
+    const r=await fetch('/app/history?limit=40');
+    if(!r.ok) return;
+    const d=await r.json(); const msgs=(d&&d.messages)||[];
+    if(!msgs.length) return;
+    chat.innerHTML='';
+    for(const m of msgs){ const el=add(m.role==='user'?'me':'bot'); say(el, m.body||''); }
+  }catch(e){}
+}
 function say(el,text){el.textContent=text;chat.scrollTop=chat.scrollHeight;}
 function fmt(s){s=Math.max(0,Math.round(s||0));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0');}
 function voiceBubble(src, mine, autoplay, known){
@@ -933,7 +948,7 @@ function voiceBubble(src, mine, autoplay, known){
 async function sendText(){
   const inp=document.getElementById('m'); const t=inp.value.trim(); if(!t) return;
   inp.value=''; say(add('me'),t);
-  const wait=add('bot'); say(wait,'…');
+  const wait=typing();
   document.getElementById('send').disabled=true;
   try{
     const r=await fetch('/app/chat',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF':csrf},body:JSON.stringify({message:t})});
@@ -941,6 +956,7 @@ async function sendText(){
   }catch(err){ say(wait,'الشبكة وقعت. جرب تاني.'); }
   document.getElementById('send').disabled=false;
 }
+loadHistory();
 document.getElementById('send').addEventListener('click', sendText);
 document.getElementById('m').addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); sendText(); }});
 
@@ -1669,7 +1685,7 @@ VOICE_STYLE = (
     "من غير ماركداون ولا رموز ولا إيموجي ولا نقاط ولا أرقام مرقّمة. "
     "ابدأ بكلمة من كلامه («يا معلم» أو «تمام» أو «طب» أو «بص» أو «خلاص»)، ولو الهزار جاي في مكانه حط «هههه» في وسط الكلام أو آخره. "
     "ممنوع أي جملة تحس إنها مكتوبة أو مترجمة — لازم تطلع زي فويس واتساب بين صاحبين."
-    "أول جملة تبقى قصيرة جدًا (٥-٧ كلمات) وحط بعدها نقطة أو فاصلة، وبعدها كمّل في الجملة التانية — كده الصوت يبدأ بسرعة. "
+    "أول جملة تبقى مقطع واحد قصير من ٤-٦ كلمات بس (حوالي ٣ ثواني كلام) وتحط بعدها نقطة، وبعدها كمّل التفاصيل في الجملة التانية — كده الصوت يبدأ بسرعة من غير ما يتقطع في نص الجملة. "
     "ممنوع «هههه» أو «ههههه» في الرد الصوتي — الضحك المكتوب بيتقال غلط. "
     "ممنوع أي صيغة استعجال زي «ابعتهم فوراً» أو «حالاً»؛ اطلب بهدوء. "
     "ولو مش عارف اللي بيكلمك راجل ولا ست، خاطبه بصيغة المذكر."
@@ -2148,7 +2164,7 @@ _SAY_END = ".!?؟…\n"
 def _cut_chunk(buf, first=False):
     """يقطع أول جملة كاملة عشان تنطق بدري (أول جزء قصير)، ولو مفيش يرجع الباقي زي ما هو."""
     lo = 12 if first else 25
-    hard = 80 if first else 220      # لو الجملة طويلة أوي: نقص عند فاصلة، وبعدها بس عند مسافة
+    hard = 120 if first else 220      # لو الجملة طويلة أوي: نقص عند فاصلة، وبعدها بس عند مسافة
     cut = None
     for i, ch in enumerate(buf):
         if i + 1 >= lo and ch in _SAY_END:
@@ -2687,6 +2703,18 @@ def _handle(h, method, path, raw):
         tok = csrf_token()
         _respond(h, 200, chat_page(u).replace("__CSRF__", tok).replace("__VOICE__", voice_gender(u)),
                  set_cookies=[_cookie(CSRF, tok, 86400, http_only=False)])
+        return True
+
+    if method == "GET" and path == "/app/history":
+        if not u:
+            _respond(h, 401, json.dumps({"error": "مش مسجل دخول"}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        try:
+            rows = q("SELECT role, body FROM chat_messages WHERE user_id=%s ORDER BY id DESC LIMIT 40", (u["id"],))
+        except Exception:
+            rows = q("SELECT role, body FROM chat_messages WHERE user_id=%s LIMIT 40", (u["id"],))
+        out = [{"role": r[0], "body": r[1]} for r in reversed(rows or [])]
+        _respond(h, 200, json.dumps({"messages": out}, ensure_ascii=False), "application/json; charset=utf-8")
         return True
 
     if method == "POST" and path == "/app/redeem":
