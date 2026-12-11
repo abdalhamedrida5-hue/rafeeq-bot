@@ -1786,7 +1786,7 @@ CUSTOMER_SYSTEM = (
     "الأسلوب: انت زميل مصري محترم وهادي وشاطر — دافي وقصير. ابدأ الرد باسم العميل لو عارفه، أو بكلمة واحدة زي «تمام» أو «بص» أو «خلاص»؛ ومتبدأش الرد بأي كلمة نداء تانية خالص. ممنوع هزار في الشغل، وممنوع تعلّق على كلامه أو تضحك عليه. "
     "ولو العميل قال إنك غلطت أو اتلخبطت: متدافعش ومتشرحش ومتكررش إنك صح — اعتذر في نص سطر، صحّح لو فيه حاجة تتصحح، واسأله سؤال واحد قصير عن اللي محتاجه. "
     "التنفيذ بدل اللف: لو محتاج معلومة حالية (سعر، مواصفات، توفر، خبر، ملف) دوّر بنفسك ورد بالنتيجة — ممنوع تقول للعميل «ابحث بنفسك» أو «جوجل محتاج تفاصيل أكتر». لو الحاجة مش من شغلك قولها في رد واحد: «مش هقدر أعمل كذا، أقرب حاجة أقدر أعملها كذا» وخلاص، وممنوع تفضل تتناقش أو تكرر نفس الكلام على أكتر من رد. "
-    "متقولش للعميل إنك «مساعد تقني مش رسام» ولا أي جملة بتقلل من اللي بيطلبه؛ لو مش قادر تطلع الملف قول أقرب حاجة تقدر تعملها. "
+    "لو مش قادر تعمل اللي طلبه، قول في جملة واحدة هادية إنك مش هتقدر تعمله، واعرض أقرب حاجة تقدر تعملها فعلاً. ممنوع تمامًا: أي كلام بيقلل من نفسك أو من طلبه، وممنوع تقول له يروح يستخدم برنامج تاني أو أداة AI تانية. "
     "ولو طلب حاجة ناقصة التفاصيل (زي «هاتها من جوجل» من غير موضوع)، اسأله سؤال واحد قصير عن الموضوع بالظبط — من غير أي تعليق على أسلوبه."
 )
 
@@ -2656,29 +2656,35 @@ def _dl_token():
 
 
 def want_drawing(text):
-    """لو الطلب رسمة/ملف أوتوكاد: نرجّع (kind, dims) وإلا None."""
+    """لو الطلب رسمة: (kind, dims) لشكل مدعوم، أو ("unsupported", {}) لو مش مدعوم، وإلا None."""
     t = (text or "").lower()
-    keys = ("dxf", "اوتوكاد", "أوتوكاد", "autocad", "رسمة", "رسمه", "ارسم", "إرسم", "قطاع", "كمرة", "زاوية", "اطار", "إطار", "لوح", "صاج")
-    if not any(k in t for k in keys):
-        return None
+    intent = any(k in t for k in ("رسمة", "رسمه", "ارسم", "إرسم", "dxf", "اوتوكاد", "أوتوكاد",
+                                  "autocad", "ملف رسم", "ورقة رسم"))
     import re as _re
     nums = [float(x) for x in _re.findall(r"\d+(?:\.\d+)?", t)]
     nums = [n for n in nums if n > 0]
-    if not nums:
-        return None
+    kind = None
     if "قطاع" in t or "كمرة" in t or "c channel" in t or "c-channel" in t:
         kind = "c_channel"
-        d = {"h": nums[0], "b": nums[1] if len(nums) > 1 else 50.0, "t": nums[2] if len(nums) > 2 else 3.0}
     elif "زاوية" in t or "bracket" in t:
         kind = "bracket"
-        d = {"a": nums[0], "b": nums[1] if len(nums) > 1 else nums[0], "t": nums[2] if len(nums) > 2 else 3.0}
     elif "اطار" in t or "إطار" in t or "frame" in t:
         kind = "frame"
-        d = {"w": nums[0], "h": nums[1] if len(nums) > 1 else nums[0], "t": nums[2] if len(nums) > 2 else 5.0}
-    else:
+    elif "لوح" in t or "plate" in t or "بلاطة" in t:
         kind = "plate"
-        d = {"w": nums[0], "h": nums[1] if len(nums) > 1 else nums[0]}
-    return kind, d
+    if kind and len(nums) >= 1:
+        if kind == "c_channel":
+            d = {"h": nums[0], "b": nums[1] if len(nums) > 1 else 50.0, "t": nums[2] if len(nums) > 2 else 3.0}
+        elif kind == "bracket":
+            d = {"a": nums[0], "b": nums[1] if len(nums) > 1 else nums[0], "t": nums[2] if len(nums) > 2 else 3.0}
+        elif kind == "frame":
+            d = {"w": nums[0], "h": nums[1] if len(nums) > 1 else nums[0], "t": nums[2] if len(nums) > 2 else 5.0}
+        else:
+            d = {"w": nums[0], "h": nums[1] if len(nums) > 1 else nums[0]}
+        return kind, d
+    if intent or kind:
+        return "unsupported", {}
+    return None
 
 
 def make_drawing(kind, dims):
@@ -2712,6 +2718,9 @@ def drawing_reply(u, text):
     if not w:
         return None
     kind, dims = w
+    if kind == "unsupported":
+        return ("مش هقدر أرسم الحاجة دي. أنا بطلع ملفات DXF و PDF لأربع أشكال بس: لوح مستطيل، إطار، "
+                "قطاع C، زاوية L. ابعتلي النوع والأبعاد بالمليمتر وأنا أطلعلك الملفات على طول.")
     made = make_drawing(kind, dims)
     if not made:
         return ("مش قادر أطلع الملف ده دلوقتي. الأشكال اللي أقدر أرسمها: لوح مستطيل، إطار، قطاع C، زاوية L — "
