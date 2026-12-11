@@ -1009,19 +1009,22 @@ def chat_page(user):
     name = html.escape((user["name"] or "").split(" ")[0])
     return """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0b0f14">
+<meta name="theme-color" content="#0B0B0C">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&family=IBM+Plex+Sans+Arabic:wght@400;600&display=swap" rel="stylesheet">
 <title>رفيق</title><style>
+:root{--assistant-bubble:#2C2C31;--assistant-text:#F2F2F3;--assistant-border:#3A3A40}
 *{box-sizing:border-box}html,body{height:100%;margin:0}
-body{background:#0b0f14;color:#e6edf3;font-family:system-ui,-apple-system,'Segoe UI',Tahoma,sans-serif;display:flex;flex-direction:column;height:100dvh;overflow:hidden}
-.hd{flex:none;display:flex;align-items:center;gap:10px;padding:10px 12px;background:#0f151d;border-bottom:1px solid #1f2937}
+body{background:#0B0B0C;color:#ECECEE;font-family:'Cairo','IBM Plex Sans Arabic',system-ui,-apple-system,'Segoe UI',Tahoma,sans-serif;display:flex;flex-direction:column;height:100dvh;overflow:hidden}
+.hd{flex:none;display:flex;align-items:center;gap:10px;padding:10px 12px;background:#111113;border-bottom:1px solid #232326}
 .hd .av{width:40px;height:40px;border-radius:50%;background:#1f6feb;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:17px}
 .hd .nm{font-weight:700;font-size:17px;line-height:1.25}
 .hd .st{font-size:12px;color:#3fb950}
 .hd .back{margin-inline-start:auto;color:#8b949e;font-size:13px;text-decoration:none;border:1px solid #30363d;border-radius:10px;padding:5px 10px}
-#chat{flex:1;overflow-y:auto;padding:12px 10px;display:flex;flex-direction:column;gap:7px}
-.msg{max-width:84%;padding:8px 12px;border-radius:16px;white-space:pre-wrap;word-wrap:break-word;font-size:15px;line-height:1.65}
-.msg.me{background:#F2E3CE;color:#2B1F14;border:1px solid #E4D2B8;align-self:flex-start;border-start-start-radius:6px}
-.msg.bot{background:#FFFFFF;color:#1F2328;border:1px solid #E4E7EB;align-self:flex-end;border-start-end-radius:6px}
+#chat{flex:1;overflow-y:auto;padding:14px 12px;display:flex;flex-direction:column;gap:6px;background:#0B0B0C}
+.msg{max-width:84%;padding:9px 13px;border-radius:18px;white-space:pre-wrap;word-wrap:break-word;font-size:15.5px;line-height:1.75;-webkit-user-select:text;user-select:text}
+.msg.me{background:#3A2A26;color:#F7F1EA;border:1px solid #4A3733;align-self:flex-start;border-start-start-radius:7px}
+.msg.bot{background:var(--assistant-bubble);color:var(--assistant-text);border:1px solid var(--assistant-border);align-self:flex-end;border-start-end-radius:7px}
 .vbub{display:flex;align-items:center;gap:10px;padding:7px 10px;min-width:180px;max-width:84%;background:#4c2fb0;color:#fff;border:0;border-radius:18px}
 .vbub.me{align-self:flex-start}
 .vbub.bot{align-self:flex-end}
@@ -1029,8 +1032,16 @@ body{background:#0b0f14;color:#e6edf3;font-family:system-ui,-apple-system,'Segoe
 .vbub .bar{flex:1;height:4px;min-width:64px;border-radius:3px;background:rgba(255,255,255,.28);position:relative;overflow:hidden}
 .vbub .bar i{position:absolute;top:0;bottom:0;inset-inline-start:0;width:0;background:#c9b8ff;border-radius:3px}
 .vbub .dur{font-size:12px;color:#e9e2ff;font-variant-numeric:tabular-nums;flex:none}
-.cmp{flex:none;display:flex;align-items:center;gap:8px;padding:8px 10px;background:#0f151d;border-top:1px solid #1f2937}
-.cmp input{flex:1;background:#0d1117;border:1px solid #30363d;color:#e6edf3;border-radius:22px;padding:11px 14px;font-family:inherit;font-size:15px}
+.cmp{flex:none;display:flex;align-items:center;gap:6px;margin:6px 10px 12px;padding:6px 8px;background:#141416;border:1px solid #3A3A40;border-radius:26px}
+.cmp input{flex:1;background:transparent;border:0;color:#ECECEE;border-radius:22px;padding:11px 6px;font-family:inherit;font-size:15.5px;outline:none}
+.cmp input::placeholder{color:#7C7C82}
+.stamp{font-size:11px;color:#82828A;margin:1px 8px 8px;font-variant-numeric:tabular-nums}
+.stamp.me{align-self:flex-start}
+.stamp.bot{align-self:flex-end}
+.msheet{position:fixed;inset-inline:0;bottom:0;z-index:60;background:#17171A;border-top:1px solid #2C2C31;box-shadow:0 -8px 24px #0008;padding:10px 10px calc(10px + env(safe-area-inset-bottom));display:flex;gap:8px;justify-content:center;transform:translateY(110%);transition:transform .18s ease}
+.msheet.on{transform:translateY(0)}
+.msheet button{flex:1;max-width:130px;background:#222226;border:1px solid #333338;color:#ECECEE;border-radius:12px;padding:12px 8px;font-family:inherit;font-size:14px;cursor:pointer}
+.msheet button:active{background:#2C2C31}
 .ic{width:46px;height:46px;border-radius:50%;border:0;display:flex;align-items:center;justify-content:center;cursor:pointer;flex:none;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 .ic.send{background:#1f6feb;color:#fff}
 .ic.mic{background:#21262d;color:#c9b8ff;border:1px solid #30363d}
@@ -1057,12 +1068,12 @@ body{background:#0b0f14;color:#e6edf3;font-family:system-ui,-apple-system,'Segoe
 <div class="recbar" id="recbar"><span class="dot"></span><span class="tm" id="tm">00:00</span><span class="hint">سيب الزرار عشان تبعته</span></div>
 <form class="cmp" id="cmpform" method="POST" action="/app/chat">
   <input type="hidden" name="_csrf" value="__CSRF__">
-  <button class="ic mic" id="mic" type="button" aria-label="اضغط مطولاً للتسجيل">
-    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="9" y="2.5" width="6" height="12.5" rx="3" fill="currentColor"/></svg>
-  </button>
-  <input id="m" name="message" placeholder="اكتب رسالة…" autocomplete="off">
   <button class="ic plus" id="plus" type="button" aria-label="إرفاق صورة">
     <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z" fill="currentColor"/></svg>
+  </button>
+  <input id="m" name="message" placeholder="اكتب رسالة…" autocomplete="off">
+  <button class="ic mic" id="mic" type="button" aria-label="اضغط مطولاً للتسجيل">
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="9" y="2.5" width="6" height="12.5" rx="3" fill="currentColor"/></svg>
   </button>
   <input type="file" id="cam" accept="image/*" capture="environment" style="display:none">
   <input type="file" id="gal" accept="image/*" style="display:none">
@@ -1286,6 +1297,40 @@ async function sendVoice(blob){
   else { vst.textContent = (note? note+' · ':'') + 'أول صوت بعد ' + (firstMs/1000).toFixed(1) + ' ث'; }
   chat.scrollTop=chat.scrollHeight;
 }
+
+/* --- وقت تحت كل فقاعة + قائمة نسخ/مشاركة/إعادة توجيه بالضغط المطول --- */
+(function(){
+  const chat=document.getElementById('chat'); if(!chat) return;
+  function stamp(el){
+    if(!el || el.__stamped) return;
+    if(el.querySelector && el.querySelector('.tdots')) return;
+    const cls = el.classList.contains('me') ? 'me' : 'bot';
+    const t=new Date();
+    const hh=String(t.getHours()).padStart(2,'0'), mm=String(t.getMinutes()).padStart(2,'0');
+    const s=document.createElement('div'); s.className='stamp '+cls; s.textContent=hh+':'+mm;
+    el.insertAdjacentElement('afterend', s); el.__stamped=true;
+  }
+  const mo=new MutationObserver(muts=>{ for(const m of muts) for(const n of m.addedNodes){ if(n.nodeType===1 && (n.classList.contains('msg')||n.classList.contains('vbub'))) stamp(n); } });
+  mo.observe(chat,{childList:true});
+  Array.prototype.forEach.call(chat.querySelectorAll('.msg,.vbub'), stamp);
+
+  let sheet=null, cur=null, timer=null;
+  function close(){ if(sheet){ sheet.classList.remove('on'); setTimeout(()=>{ if(sheet&&!sheet.classList.contains('on')){sheet.remove(); sheet=null;} },200); } cur=null; }
+  function open(el){
+    close(); cur=el;
+    sheet=document.createElement('div'); sheet.className='msheet';
+    const mk=(label,fn)=>{ const b=document.createElement('button'); b.type='button'; b.textContent=label; b.onclick=fn; sheet.appendChild(b); };
+    mk('نسخ', async ()=>{ try{ await navigator.clipboard.writeText(el.innerText.trim()); }catch(e){} close(); });
+    mk('مشاركة', async ()=>{ const txt=el.innerText.trim(); try{ if(navigator.share){ await navigator.share({text:txt}); } else if(navigator.clipboard){ await navigator.clipboard.writeText(txt); } }catch(e){} close(); });
+    mk('إعادة توجيه', ()=>{ const inp=document.getElementById('m'); if(inp){ inp.value=el.innerText.trim(); inp.focus(); } close(); });
+    document.body.appendChild(sheet); requestAnimationFrame(()=>sheet.classList.add('on'));
+  }
+  function bubbleOf(t){ while(t && t!==chat){ if(t.classList && (t.classList.contains('msg')||t.classList.contains('vbub'))) return t; t=t.parentNode; } return null; }
+  chat.addEventListener('pointerdown', e=>{ const b=bubbleOf(e.target); if(!b) return; clearTimeout(timer); timer=setTimeout(()=>open(b), 450); });
+  ['pointerup','pointercancel','pointermove','scroll'].forEach(ev=>chat.addEventListener(ev, ()=>clearTimeout(timer), {passive:true}));
+  chat.addEventListener('contextmenu', e=>{ const b=bubbleOf(e.target); if(b){ e.preventDefault(); open(b); } });
+  document.addEventListener('click', e=>{ if(sheet && !sheet.contains(e.target)) close(); });
+})();
 </script></body></html>"""
 
 
