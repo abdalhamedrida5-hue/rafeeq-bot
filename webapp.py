@@ -889,15 +889,17 @@ body{background:#0b0f14;color:#e6edf3;font-family:system-ui,-apple-system,'Segoe
 <a class="back" href="/app/memory">اللي فاكره</a> <a class="back" href="/app">رجوع للوحة</a></div>
 <div id="chat"><div class="msg bot">أهلاً """ + name + """، أنا رفيق. اكتب رسالة أو سجل بصوتك وأنا أرد عليك.</div></div>
 <div class="recbar" id="recbar"><span class="dot"></span><span class="tm" id="tm">00:00</span><span class="hint">سيب الزرار عشان تبعته</span></div>
-<div class="cmp">
+<form class="cmp" id="cmpform" method="POST" action="/app/chat">
+  <input type="hidden" name="_csrf" value="__CSRF__">
   <button class="ic mic" id="mic" type="button" aria-label="اضغط مطولاً للتسجيل">
     <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="9" y="2.5" width="6" height="12.5" rx="3" fill="currentColor"/></svg>
   </button>
-  <input id="m" placeholder="اكتب رسالة…" autocomplete="off">
-  <button class="ic send" id="send" type="button" aria-label="إرسال">
+  <input id="m" name="message" placeholder="اكتب رسالة…" autocomplete="off">
+  <button class="ic send" id="send" type="submit" aria-label="إرسال">
     <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M3 11.5 21 3l-8.5 18-2.2-7.3z" fill="currentColor"/></svg>
   </button>
-</div>
+</form>
+<noscript><div class="msg bot" style="max-width:100%;margin:8px 10px">الجافاسكريبت مقفول في المتصفح ده. اكتب رسالتك في الخانة تحت واضغط الإرسال، وهتوصلك الإجابة في صفحة لوحدها.</div></noscript>
 <div class="vpick">الصوت الاحتياطي: <select id="vg"><option value="female">سلمى</option><option value="male">شاكر</option></select><span id="vst"></span></div>
 <script>
 const csrf = "__CSRF__";
@@ -914,6 +916,7 @@ function typing(){const d=add('bot');d.innerHTML='<span class="tdots"><span clas
 async function loadHistory(){
   try{
     const r=await fetch('/app/history?limit=40');
+    if(r.status===401){ errBox('الجلسة انتهت. سجّل دخول تاني واضغط تحديث.'); return; }
     if(!r.ok) return;
     const d=await r.json(); const msgs=(d&&d.messages)||[];
     if(!msgs.length) return;
@@ -945,13 +948,22 @@ function voiceBubble(src, mine, autoplay, known){
   if(autoplay){ a.play().catch(()=>{}); }
   return d;
 }
+function errBox(msg){
+  const d=document.createElement('div'); d.className='msg bot';
+  d.style.borderColor='#9e6a03'; d.style.background='#2d2100';
+  d.textContent=msg; chat.appendChild(d); chat.scrollTop=chat.scrollHeight; return d;
+}
 async function sendText(){
   const inp=document.getElementById('m'); const t=inp.value.trim(); if(!t) return;
   inp.value=''; say(add('me'),t);
   const wait=typing(); let got=false;
   const sb=document.getElementById('send'); sb.disabled=true;
+  const ctl=new AbortController(); const killer=setTimeout(()=>ctl.abort(),45000);
   try{
-    const r=await fetch('/app/chat/stream',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF':csrf},body:JSON.stringify({message:t})});
+    const r=await fetch('/app/chat/stream',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF':csrf},body:JSON.stringify({message:t}),signal:ctl.signal});
+    if(r.status===401){ wait.remove(); errBox('الجلسة انتهت. سجّل دخول تاني واضغط تحديث.'); window.location='/'; return; }
+    if(r.status===403){ wait.remove(); errBox('الصفحة قديمة. اعمل تحديث للصفحة (اسحب لتحت) وجرب تاني.'); return; }
+    if(!r.ok){ wait.remove(); errBox('مش قادر أبعت الرسالة دلوقتي (كود '+r.status+'). جرب تاني بعد لحظة.'); return; }
     if(!r.ok||!r.body) throw new Error('bad');
     const rd=r.body.getReader(); const dec=new TextDecoder(); let buf='';
     while(true){
@@ -968,9 +980,13 @@ async function sendText(){
       }
     }
     if(!got) wait.textContent='مش عارف أرد دلوقتي.';
-  }catch(err){ wait.textContent='الشبكة وقعت. جرب تاني.'; }
-  sb.disabled=false;
+  }catch(err){
+    const why=(err&&err.name==='AbortError')?'الرد اتأخر أوي. جرب تاني.':'الشبكة وقعت أو النت قطع. جرب تاني.';
+    if(!got){ wait.remove(); errBox(why); } else { say(wait, wait.textContent+'\n(الرد اتقطع — '+why+')'); }
+  }finally{ clearTimeout(killer); sb.disabled=false; }
 }
+const cmpForm=document.getElementById('cmpform');
+if(cmpForm) cmpForm.addEventListener('submit', e=>{ e.preventDefault(); sendText(); });
 loadHistory();
 document.getElementById('send').addEventListener('click', sendText);
 document.getElementById('m').addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); sendText(); }});
@@ -2876,7 +2892,8 @@ def _handle(h, method, path, raw):
             return True
         tok = csrf_token()
         _respond(h, 200, chat_page(u).replace("__CSRF__", tok).replace("__VOICE__", voice_gender(u)),
-                 set_cookies=[_cookie(CSRF, tok, 86400, http_only=False)])
+                 set_cookies=[_cookie(CSRF, tok, 86400, http_only=False)],
+                 headers={"Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache"})
         return True
 
     if method == "GET" and path == "/app/history":
@@ -2966,8 +2983,16 @@ def _handle(h, method, path, raw):
             _respond(h, 403, json.dumps({"error": "الجلسة قديمة، اعمل تحديث"}, ensure_ascii=False), "application/json; charset=utf-8")
             return True
         text = (js.get("message") or form.get("message") or "").strip()[:2000]
+        print("chat post", "form" if form else "json", u["id"], len(text), flush=True)
         if not text:
             _respond(h, 400, json.dumps({"error": "مفيش رسالة"}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        if form and not js:
+            out = chat_answer(u, text)
+            body = ('<div class="card"><h2>رفيق</h2><p style="white-space:pre-wrap">'
+                    + html.escape(out.get("reply", "") or "") + '</p>'
+                    '<p><a class="btn" href="/app/chat">كمّل في الشات</a></p></div>')
+            _respond(h, 200, page("رفيق", body, user=u))
             return True
         out = chat_answer(u, text)
         _respond(h, 200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
