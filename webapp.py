@@ -111,6 +111,139 @@ def ensure_pw_schema():
             print("schema:", stmt[:40], type(e).__name__, str(e)[:100], flush=True)
 
 
+# ---------------------------------------------------------------- إعدادات المالك
+_SET = {"k": None, "v": "", "at": 0.0}
+
+
+def ensure_settings():
+    """Idempotent: جدول إعدادات (مفتاح/قيمة). المفتاح السرّي بيتحفظ هنا ومش بيطلع كامل لأي حد."""
+    if not DBURL:
+        return
+    try:
+        q("""CREATE TABLE IF NOT EXISTS app_settings (
+                 k          TEXT PRIMARY KEY,
+                 v          TEXT NOT NULL DEFAULT '',
+                 updated_at TIMESTAMPTZ NOT NULL DEFAULT now())""")
+    except Exception as e:
+        print("schema settings:", type(e).__name__, str(e)[:100], flush=True)
+
+
+def setting_get(k, default=""):
+    """قيمة إعداد، مع كاش 60 ثانية. أي حفظ بيرجّع القيمة الجديدة فوراً."""
+    if not DBURL:
+        return default
+    now = time.time()
+    if _SET["k"] == k and (now - _SET["at"]) < 60:
+        return _SET["v"]
+    try:
+        r = q1("SELECT v FROM app_settings WHERE k=%s", (k,))
+        v = (r[0] if r else "") or default
+    except Exception as e:
+        print("setting_get", k, type(e).__name__, str(e)[:80], flush=True)
+        return default
+    _SET.update({"k": k, "v": v, "at": now})
+    return v
+
+
+def setting_set(k, v):
+    q("""INSERT INTO app_settings (k, v, updated_at) VALUES (%s, %s, now())
+         ON CONFLICT (k) DO UPDATE SET v=EXCLUDED.v, updated_at=now()""", (k, v or ""))
+    _SET.update({"k": k, "v": (v or ""), "at": time.time()})
+
+
+def _mask(v):
+    v = (v or "").strip()
+    if not v:
+        return ""
+    if len(v) <= 4:
+        return "••••"
+    return "••••••••" + v[-4:]
+
+
+def _tavily_probe(key, query="سعر الدولار مقابل الجنيه المصري النهاردة"):
+    """اختبار واحد حقيقي على Tavily بالمفتاح المحفوظ. بيرجّع (نجح؟، رسالة)."""
+    if not key:
+        return False, "مفيش مفتاح محفوظ."
+    t0 = time.time()
+    try:
+        body = {"query": query[:200], "search_depth": "basic", "max_results": 3,
+                "include_answer": False, "include_raw_content": False, "include_images": False}
+        req = urllib.request.Request(
+            "https://api.tavily.com/search", json.dumps(body).encode(),
+            {"Content-Type": "application/json", "Authorization": "Bearer " + key})
+        with urllib.request.urlopen(req, timeout=12) as r:
+            d = json.loads(r.read().decode("utf-8", "replace"))
+    except Exception as e:
+        code = getattr(e, "code", None)
+        if code in (401, 403):
+            return False, "Tavily رفض المفتاح (كود " + str(code) + "). اتأكد إنك ناسخه كامل."
+        if code:
+            return False, "Tavily رجّع خطأ " + str(code) + ". جرّب تاني بعد شوية."
+        return False, "مش قادر أوصل لـ Tavily: " + type(e).__name__
+    res = d.get("results") or []
+    secs = round(time.time() - t0, 2)
+    if not res:
+        return False, "Tavily ردّ من غير نتايج (" + str(secs) + " ث)."
+    dom = ""
+    try:
+        dom = urllib.parse.urlparse(res[0].get("url") or "").hostname or ""
+    except Exception:
+        dom = ""
+    return True, ("البحث شغال: " + str(len(res)) + " نتيجة في " + str(secs) + " ث، أول مصدر " + dom)
+
+
+def settings_page(u, msg="", err="", tok=None, probe=None, updated=""):
+    key = setting_get("tavily_key")
+    notice = ""
+    if err:
+        notice = '<div class="card" style="border-color:#9e6a03;background:#2d2100"><b>' + html.escape(err) + "</b></div>"
+    if msg:
+        notice = '<div class="card" style="border-color:#238636;background:#0f2417">' + html.escape(msg) + "</div>"
+    if key:
+        state = ('<p>الحالة: <span class="badge ok">محفوظ</span> &nbsp;'
+                 '<span class="muted" dir="ltr">' + html.escape(_mask(key)) + "</span></p>")
+        if updated:
+            state += '<p class="muted">آخر تحديث: ' + html.escape(updated) + "</p>"
+    else:
+        state = '<p>الحالة: <span class="muted">مش محطوط — البحث شغال على الطريقة القديمة</span></p>'
+    probebox = ""
+    if probe:
+        ok, txt = probe
+        color = "#238636" if ok else "#9e6a03"
+        probebox = ('<div class="card" style="border-color:' + color + '"><b>' + html.escape(txt) + "</b></div>")
+    body = (notice + probebox + """
+<div class="card">
+  <h2>مفتاح البحث (Tavily)</h2>
+  <p class="muted">الصق المفتاح هنا. بيتحفظ في قاعدة بيانات رفيق وبيستخدمه البحث علشان يجيب نتايج بمصدر.</p>
+  """ + state + """
+  <form method="POST" action="/app/settings" autocomplete="off">
+    <input type="hidden" name="_csrf" value="__CSRF__">
+    <input name="tavily_key" type="text" dir="ltr" inputmode="text" autocapitalize="off" autocorrect="off"
+           spellcheck="false" placeholder="tvly-..." autocomplete="off"
+           style="font-size:16px;padding:14px">
+    <button class="btn blue" name="action" value="save" style="margin-top:10px;width:100%;padding:14px">احفظ المفتاح</button>
+  </form>
+  <form method="POST" action="/app/settings" style="margin-top:8px">
+    <input type="hidden" name="_csrf" value="__CSRF__">
+    <button class="btn alt" name="action" value="clear" style="width:100%">امسح المفتاح</button>
+  </form>
+</div>
+<div class="card">
+  <h2>اختبار البحث</h2>
+  <p class="muted">بيجرّب المفتاح المحفوظ بسؤال واحد حقيقي وبيقول لك رجّع كام نتيجة وفي كام ثانية.</p>
+  <form method="POST" action="/app/settings">
+    <input type="hidden" name="_csrf" value="__CSRF__">
+    <button class="btn" name="action" value="test" style="width:100%;padding:14px">جرّب دلوقتي</button>
+  </form>
+</div>
+<div class="card">
+  <p class="muted">المفتاح مش بيظهر كامل لأي حد — لا في الصفحة ولا في الردود ولا في اللوجز. اللي بيظهر آخر 4 حروف بس.</p>
+  <p><a class="btn" href="/app">رجوع للوحة</a></p>
+</div>
+""")
+    return page("إعدادات البحث", body, u).replace("__CSRF__", tok or csrf_token())
+
+
 def init(ask_once=None, public_url=None):
     global _ASK, PUBLIC
     if ask_once:
@@ -118,6 +251,7 @@ def init(ask_once=None, public_url=None):
     if public_url:
         PUBLIC = public_url.rstrip("/")
     threading.Thread(target=ensure_pw_schema, daemon=True).start()
+    threading.Thread(target=ensure_settings, daemon=True).start()
 
 
 # ---------------------------------------------------------------- قاعدة البيانات
@@ -1396,7 +1530,8 @@ def dash(user, msg="", err="", tok=None):
         notice = '<div class="card" style="border-color:#9e6a03;background:#2d2100"><b>' + html.escape(err) + "</b></div>"
     if msg:
         notice = '<div class="card" style="border-color:#238636;background:#0f2417">' + html.escape(msg) + "</div>"
-    admin_link = '<p><a href="/admin">لوحة الإدارة</a></p>' if is_admin(user) else ""
+    admin_link = ('<p><a href="/app/settings">إعدادات البحث</a></p><p><a href="/admin">لوحة الإدارة</a></p>'
+                  if is_admin(user) else "")
     if PW_AUTH and user.get("has_pw"):
         pwcard = """
 <div class="card">
@@ -3322,6 +3457,50 @@ def _handle(h, method, path, raw):
         _respond(h, 200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
         return True
 
+    if path == "/app/settings" and method in ("GET", "POST"):
+        if not u:
+            _redirect(h, "/")
+            return True
+        t = cookies(h).get(CSRF) or csrf_token()
+        if not owner_only(u):
+            audit_denied(u, "settings")
+            _respond(h, 200, denied_page(u))
+            return True
+        if method == "GET":
+            upd = ""
+            try:
+                r = q1("SELECT updated_at FROM app_settings WHERE k=%s", ("tavily_key",))
+                if r and r[0]:
+                    upd = r[0].strftime("%Y-%m-%d %H:%M")
+            except Exception:
+                upd = ""
+            _respond(h, 200, settings_page(u, tok=t, updated=upd),
+                     set_cookies=[_cookie(CSRF, t, 86400, http_only=False)])
+            return True
+        if not _csrf_ok(h, form, js):
+            _respond(h, 200, settings_page(u, err="الجلسة قديمة، حاول تاني.", tok=t))
+            return True
+        act = (form.get("action") or js.get("action") or "save").strip()
+        if act == "clear":
+            setting_set("tavily_key", "")
+            audit(u["email"], "settings_clear", "tavily_key")
+            _respond(h, 200, settings_page(u, msg="اتمسح. البحث رجع للطريقة القديمة.", tok=t))
+            return True
+        if act == "test":
+            ok, txt = _tavily_probe(setting_get("tavily_key"))
+            audit(u["email"], "settings_test", "tavily_key", {"ok": ok})
+            _respond(h, 200, settings_page(u, tok=t, probe=(ok, txt)))
+            return True
+        key = (form.get("tavily_key") or js.get("tavily_key") or "").strip()
+        if len(key) < 12 or len(key) > 200 or any(c.isspace() for c in key):
+            _respond(h, 200, settings_page(
+                u, err="المفتاح شكله مش مظبوط. انسخه كامل من صفحة Tavily من غير مسافات.", tok=t))
+            return True
+        setting_set("tavily_key", key)
+        audit(u["email"], "settings_save", "tavily_key", {"len": len(key), "tail": key[-4:]})
+        _respond(h, 200, settings_page(u, msg="اتحفظ. جرّب الاختبار تحت علشان نتأكد إنه شغال.", tok=t))
+        return True
+
     if method == "GET" and path == "/app/memory":
         if not u:
             _redirect(h, "/")
@@ -3577,3 +3756,4 @@ def _handle(h, method, path, raw):
         return True
 
     return False
+
