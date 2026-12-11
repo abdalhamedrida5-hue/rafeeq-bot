@@ -948,13 +948,28 @@ function voiceBubble(src, mine, autoplay, known){
 async function sendText(){
   const inp=document.getElementById('m'); const t=inp.value.trim(); if(!t) return;
   inp.value=''; say(add('me'),t);
-  const wait=typing();
-  document.getElementById('send').disabled=true;
+  const wait=typing(); let got=false;
+  const sb=document.getElementById('send'); sb.disabled=true;
   try{
-    const r=await fetch('/app/chat',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF':csrf},body:JSON.stringify({message:t})});
-    const d=await r.json(); say(wait, d.reply||d.error||'مش عارف أرد دلوقتي.');
-  }catch(err){ say(wait,'الشبكة وقعت. جرب تاني.'); }
-  document.getElementById('send').disabled=false;
+    const r=await fetch('/app/chat/stream',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF':csrf},body:JSON.stringify({message:t})});
+    if(!r.ok||!r.body) throw new Error('bad');
+    const rd=r.body.getReader(); const dec=new TextDecoder(); let buf='';
+    while(true){
+      const st=await rd.read(); if(st.done) break;
+      buf+=dec.decode(st.value,{stream:true});
+      let i;
+      while((i=buf.indexOf('\n'))>=0){
+        const line=buf.slice(0,i); buf=buf.slice(i+1);
+        if(!line.trim()) continue;
+        let ev=null; try{ ev=JSON.parse(line); }catch(_){ continue; }
+        if(!ev) continue;
+        if(ev.t==='delta'){ if(!got){ got=true; wait.textContent=''; } wait.textContent+=ev.text; chat.scrollTop=chat.scrollHeight; }
+        else if(ev.t==='reply'){ got=true; wait.textContent=ev.reply||''; chat.scrollTop=chat.scrollHeight; }
+      }
+    }
+    if(!got) wait.textContent='مش عارف أرد دلوقتي.';
+  }catch(err){ wait.textContent='الشبكة وقعت. جرب تاني.'; }
+  sb.disabled=false;
 }
 loadHistory();
 document.getElementById('send').addEventListener('click', sendText);
@@ -2357,6 +2372,43 @@ def voice_stream(h, u, js, gender):
     return True
 
 
+def chat_text_stream(h, u, text):
+    """رد نصي متدفق: نفس بوابات الرد العادي، والنص بيوصل للمتصفح وهو بيتكتب."""
+    t0 = time.time()
+    _nd_start(h)
+    gate = voice_gate(u, text)
+    if gate:
+        _nd(h, {"t": "reply", "reply": gate.get("reply", "")})
+        _nd(h, {"t": "done", "ms": int((time.time() - t0) * 1000)})
+        return True
+    said = []
+    try:
+        if _needs_web(text):
+            r = _web_answer(text)
+            if r:
+                said.append(r)
+                _nd(h, {"t": "delta", "text": r})
+        if not said:
+            for delta in ask_stream(chat_system(u, "text"), text, 0.4, 700):
+                if delta:
+                    said.append(delta)
+                    _nd(h, {"t": "delta", "text": delta})
+    except Exception as e:
+        print("text stream error", type(e).__name__, str(e)[:120], flush=True)
+    reply = "".join(said).strip()
+    if reply:
+        def _persist(uid=u["id"], t=text, r=reply):
+            try:
+                q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'user',%s)", (uid, t))
+                q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'assistant',%s)", (uid, r))
+            except Exception:
+                pass
+            log_event(uid, "chat", t[:120])
+        threading.Thread(target=_persist, daemon=True).start()
+    _nd(h, {"t": "done", "reply": reply, "ms": int((time.time() - t0) * 1000)})
+    return True
+
+
 def chat_answer(u, text, mode="text"):
     """مسار الرد الموحّد للنص والصوت: نفس حد التجربة، نفس حارس الأوامر، نفس السياق."""
     if trial_locked(u):
@@ -2798,6 +2850,19 @@ def _handle(h, method, path, raw):
         out = chat_answer(u, text)
         _respond(h, 200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
         return True
+
+    if method == "POST" and path == "/app/chat/stream":
+        if not u:
+            _respond(h, 401, json.dumps({"error": "مش مسجل دخول"}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        if not _csrf_ok(h, form, js):
+            _respond(h, 403, json.dumps({"error": "الجلسة قديمة، اعمل تحديث"}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        text = (js.get("message") or form.get("message") or "").strip()[:2000]
+        if not text:
+            _respond(h, 400, json.dumps({"error": "مفيش رسالة"}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        return chat_text_stream(h, u, text)
 
     if method == "POST" and path == "/app/voice/stream":
         if not u:
