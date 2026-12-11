@@ -1181,6 +1181,46 @@ def searx_snippets(q, budget=3.0):
     return got
 
 
+TAVILY_KEY = (os.environ.get("TAVILY_API_KEY") or "").strip()
+
+
+def tavily_search(q, limit=5, budget=3.0):
+    """بحث Tavily: بيرجّع (snips, hits). snips=(عنوان، لينك، مقتطف) و hits=(عنوان، لينك)."""
+    if not TAVILY_KEY:
+        return [], []
+    box = {}
+    _t0 = time.time()
+
+    def _run():
+        try:
+            body = {"query": (q or "")[:400], "search_depth": "basic",
+                    "max_results": max(1, min(8, limit)),
+                    "include_answer": False, "include_raw_content": False, "include_images": False}
+            req = urllib.request.Request(
+                "https://api.tavily.com/search", json.dumps(body).encode(),
+                {"Content-Type": "application/json", "Authorization": "Bearer " + TAVILY_KEY})
+            with urllib.request.urlopen(req, timeout=max(1.5, budget)) as r:
+                box["d"] = json.loads(r.read().decode("utf-8", "replace"))
+        except Exception as e:
+            print("tavily error", type(e).__name__, str(e)[:140], flush=True)
+
+    th = threading.Thread(target=_run, daemon=True)
+    th.start()
+    th.join(budget)
+    d = box.get("d") or {}
+    snips, hits = [], []
+    for it in (d.get("results") or []):
+        u = (it.get("url") or "").strip()
+        if not u or _is_social(u):
+            continue
+        title = (it.get("title") or u).strip()
+        content = (it.get("content") or "").strip()
+        snips.append((title, u, content))
+        hits.append((title, u))
+    print("tavily", round(time.time() - _t0, 2), "s", len(snips), "results", flush=True)
+    return snips, hits
+
+
 def search_web(q):
     """Fresh answer with sources: Gemini grounding first, DuckDuckGo as fallback."""
     _tsw = time.time()
@@ -1196,6 +1236,18 @@ def search_web(q):
         if ans:
             print("search searx out", len(ans), flush=True)
             return ans, srcs
+    if TAVILY_KEY:
+        t_snips, t_hits = tavily_search(q, 5, 3.0)
+        if t_snips:
+            ans, srcs = answer_from_snippets(q, t_snips, deadline=time.time() + 4.0)
+            if ans:
+                print("search tavily out", len(ans), flush=True)
+                return ans, srcs
+            if t_hits:
+                ans, srcs = answer_from_pages(q, t_hits, deadline=time.time() + 3.0)
+                if ans:
+                    print("search tavily pages out", len(ans), flush=True)
+                    return ans, srcs
     hits, used = free_search_parallel(q, 2.5)
     if hits:
         try:
@@ -4765,6 +4817,7 @@ def health_info():
         "owners": len(OWNER_IDS),
         "dev": bool(devmode),
         "widget_daily_limit": WIDGET_DAILY,
+        "search_provider": ("tavily" if TAVILY_KEY else "brave"),
     }
 
 
