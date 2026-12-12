@@ -2767,6 +2767,10 @@ def voice_gate(u, text):
     _dg = device_proof_gate(text)
     if _dg:
         return {"reply": _dg}
+    _hg = hack_gate(text)
+    if _hg:
+        log_event(u["id"], "hack_gate", text[:80])
+        return {"reply": _hg}
     if _send_intent(text):
         return {"reply": "افتح صفحة الإرسال في الموقع واكتب المستلم والنص بنفسك. هتشوف معاينة وتأكد قبل أي إرسال."}
     _pl = plan_limits()
@@ -3480,6 +3484,9 @@ def chat_text_stream(h, u, text):
     except Exception as e:
         print("text stream error", type(e).__name__, str(e)[:120], flush=True)
     reply = "".join(said).strip()
+    if not reply:
+        print("text stream empty: all models failed", flush=True)
+        _nd(h, {"t": "reply", "reply": "رفيق عليه ضغط دلوقتي والموديل مش بيرد (وصلنا حد الاستخدام). ابعت رسالتك تاني بعد دقيقة، ومش هتضيع."})
     if reply:
         def _persist(uid=u["id"], t=text, r=reply):
             try:
@@ -3775,6 +3782,22 @@ def _send_intent(text):
     return bool(re.search(r"(ابعت|ابعتلي|ارسل|أرسل|بعت|اكتب)\S*\s.*(ايميل|إيميل|ميل|email|mail|واتس|whatsapp)", text or "", re.I))
 
 
+_HACK_WORD = re.compile(r"(اختراق|اخترق|يخترق|هاك|هكر|hack|pentest|penetration|exploit|ثغر[ةا]ت?\s*(في|ل)|ddos|brute\s*force|sql\s*injection|فحص\s*أمني|فحص\s*امني|اختبار\s*(أمان|امان|اختراق))", re.I)
+_HACK_ASK = re.compile(r"(اعمل|اعملي|اعمللي|اعملّي|نفذ|نفّذ|ابدأ|ابدا|جرب|عايز|عاوز|ممكن|هات|شغل|ابعت|اهاجم|هاجم|يلا|اسكان|scan)", re.I)
+_HACK_DEFENSE = re.compile(r"(احمي|أحمي|حماية|حمايه|امنع|أمنع|اتحمى|اتحمي|أأمّن|اأمن|أأمن|دفاع|وقاية|لتجنب|عشان محدش|ازاي.*(اتجنب|امنع|احمي|أحمي))", re.I)
+HACK_REPLY = ("رفيق مش أداة اختراق، ومش بينفّذ هجوم أو اختبار اختراق على أي موقع. "
+              "فحص وحماية المواقع بيتم من Black Wall (https://black-wall.onrender.com/). "
+              "والفحص هناك للمواقع اللي انت مالكها بس، وأي موقع مش بتاعك ممنوع. "
+              "لو الموقع بتاعك، افتح Black Wall واعمل الفحص من هناك.")
+
+
+def hack_gate(text):
+    t = text or ""
+    if _HACK_WORD.search(t) and _HACK_ASK.search(t) and not _HACK_DEFENSE.search(t):
+        return HACK_REPLY
+    return None
+
+
 _DEV_ACT = re.compile(r"(frp|\bfrp\b|فك\s*(ال)?(حظر|شبك|قفل|باسورد|بصم)|فتح\s*(ال)?قفل|تخطي|تخطى|bypass|icloud|آي?كلاود|ايكلاود|تفليش|فلاش|سوفتوير|unlock|imei|ايمي)", re.I)
 _DEV_SPECIFIC = re.compile(r"(سامسونج|samsung|ايفون|آيفون|iphone|هواوي|huawei|اوبو|oppo|ريلمي|realme|شاومي|xiaomi|infinix|انفنكس|تكنو|tecno|فيفو|vivo|نوكيا|\b[a-z]{1,2}\d{2,3}[a-z]?\b|معايا|ابدأ|ابدا|جابوه|جابهولي|موبايلي|جهازي|عميل|زبون)", re.I)
 _DEV_GENERAL = re.compile(r"^\s*(إزاي|ازاي|يعني ايه|يعنى ايه|ايه هو|إيه هو|ما هو|what is|how)", re.I)
@@ -3806,6 +3829,10 @@ def chat_answer(u, text, mode="text"):
     if _dg:
         log_event(u["id"], "device_proof_gate", text[:80])
         return {"reply": _dg}
+    _hg = hack_gate(text)
+    if _hg:
+        log_event(u["id"], "hack_gate", text[:80])
+        return {"reply": _hg}
     if _send_intent(text):
         return {"reply": "تمام. افتح صفحة الإرسال: /app/send. اكتب المستلم والنص بنفسك، وهتشوف معاينة وتأكد قبل ما أي حاجة تتبعت. الإيميل بيتبعت من إيميلك انت، والواتساب برابط انت اللي بتدوسه."}
     _pl = plan_limits()
@@ -3828,7 +3855,7 @@ def chat_answer(u, text, mode="text"):
             reply = "المحرك مش متاح دلوقتي. جرب بعد شوية."
     except Exception as e:
         print("chat error", type(e).__name__, str(e)[:160], flush=True)
-        reply = "مش عارف أرد دلوقتي. جرب تاني بعد لحظة."
+        reply = "رفيق عليه ضغط دلوقتي ومش قادر يرد. جرب تاني بعد دقيقة."
     reply = (reply or "").strip()[:4000]
     def _persist(uid=u["id"], t=text, r=reply):
         try:
