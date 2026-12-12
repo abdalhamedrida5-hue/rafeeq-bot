@@ -1134,6 +1134,7 @@ body{background:#0B0B0C;color:#ECECEE;font-family:var(--chat-font);font-weight:5
   </button>
   <input type="file" id="cam" accept="image/*" capture="environment" style="display:none">
   <input type="file" id="gal" accept="image/*" style="display:none">
+  <input type="file" id="docf" accept=".pdf,.xlsx,.xlsm,.csv,.txt,.docx" style="display:none">
   <button class="ic send" id="send" type="submit" aria-label="إرسال">
     <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M3 11.5 21 3l-8.5 18-2.2-7.3z" fill="currentColor"/></svg>
   </button>
@@ -1141,6 +1142,7 @@ body{background:#0B0B0C;color:#ECECEE;font-family:var(--chat-font);font-weight:5
 <div class="recbar" id="pickbar" style="gap:8px">
   <button class="ic mic" id="pickcam" type="button" aria-label="كاميرا" style="width:auto;padding:0 14px;border-radius:12px">كاميرا</button>
   <button class="ic mic" id="pickgal" type="button" aria-label="المعرض" style="width:auto;padding:0 14px;border-radius:12px">المعرض</button>
+  <button class="ic mic" id="pickdoc" type="button" aria-label="ملف" style="width:auto;padding:0 14px;border-radius:12px">ملف</button>
   <span class="hint" id="imst"></span>
 </div>
 <noscript><div class="msg bot" style="max-width:100%;margin:8px 10px">الجافاسكريبت مقفول في المتصفح ده. اكتب رسالتك في الخانة تحت واضغط الإرسال، وهتوصلك الإجابة في صفحة لوحدها.</div></noscript>
@@ -1261,6 +1263,25 @@ async function sendImage(file){
   }catch(e){ wait.remove(); errBox('الصورة مبعتتش. جرب تاني.'); }
   imst.textContent=''; sendingImage=false;
 }
+async function sendDoc(file){
+  if(!file) return;
+  const wait=typing(); imst.textContent='بقرا الملف…';
+  const inp=document.getElementById('m'); const note=(inp.value||'').trim(); inp.value='';
+  try{
+    const b64=await b64Of(file);
+    const r=await fetch('/app/chat/doc',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF':csrf},
+      body:JSON.stringify({file:b64, name:file.name||'file', mime:file.type||'', message:note})});
+    if(r.status===401){ wait.remove(); errBox('الجلسة انتهت. سجّل دخول تاني.'); return; }
+    if(r.status===403){ wait.remove(); errBox('الصفحة قديمة. اعمل تحديث وجرب تاني.'); return; }
+    const d=await r.json().catch(()=>({}));
+    say(wait, d.reply||d.error||'مقدرتش أقرا الملف.');
+  }catch(e){ wait.remove(); errBox('الملف مبعتش. جرب تاني.'); }
+  imst.textContent='';
+}
+const docIn=document.getElementById('docf');
+const pickDocBtn=document.getElementById('pickdoc');
+if(pickDocBtn&&docIn) pickDocBtn.addEventListener('click', ()=>{ pickbar.classList.remove('on'); docIn.click(); });
+if(docIn) docIn.addEventListener('change', e=>{ const f=e.target.files&&e.target.files[0]; e.target.value=''; sendDoc(f); });
 camIn.addEventListener('change', e=>{ const f=e.target.files&&e.target.files[0]; e.target.value=''; sendImage(f); });
 galIn.addEventListener('change', e=>{ const f=e.target.files&&e.target.files[0]; e.target.value=''; sendImage(f); });
 const cmpForm=document.getElementById('cmpform');
@@ -3107,6 +3128,109 @@ def image_reply(u, text):
     return "اتفضل الصورة: /app/dl/" + tok + ext
 
 
+DOC_MAX_BYTES = 8 * 1024 * 1024
+DOC_MAX_CHARS = 40000
+
+
+def doc_text(name, blob):
+    """نص الملف المرفوع: PDF (نص) / Excel / CSV / Word. بيرجّع (نص، نوع، رسالة خطأ)."""
+    low = (name or "").lower()
+    if low.endswith(".pdf"):
+        try:
+            import io as _io
+            try:
+                from pypdf import PdfReader
+            except Exception:
+                from PyPDF2 import PdfReader
+            rd = PdfReader(_io.BytesIO(blob))
+            out = []
+            for i, pg in enumerate(rd.pages):
+                if i >= 30:
+                    break
+                try:
+                    out.append(pg.extract_text() or "")
+                except Exception:
+                    out.append("")
+                if sum(len(x) for x in out) > DOC_MAX_CHARS:
+                    break
+            txt = "\n".join(out).strip()
+            if len(txt) < 40:
+                return "", "pdf", "صور-مش-نص"
+            return txt[:DOC_MAX_CHARS], "pdf", ""
+        except Exception as e:
+            print("pdf read error", type(e).__name__, str(e)[:120], flush=True)
+            return "", "pdf", "مقدرتش أفتح الـPDF"
+    if low.endswith((".xlsx", ".xlsm")):
+        try:
+            import io as _io
+            from openpyxl import load_workbook
+            wb = load_workbook(_io.BytesIO(blob), read_only=True, data_only=True)
+            out = []
+            for ws in wb.worksheets[:5]:
+                out.append("### " + str(ws.title))
+                for r_i, row in enumerate(ws.iter_rows(values_only=True)):
+                    if r_i > 300:
+                        out.append("...")
+                        break
+                    cells = [("" if c is None else str(c)) for c in row]
+                    if any(cells):
+                        out.append(" | ".join(cells))
+                if sum(len(x) for x in out) > DOC_MAX_CHARS:
+                    break
+            return ("\n".join(out))[:DOC_MAX_CHARS], "xlsx", ""
+        except Exception as e:
+            print("xlsx read error", type(e).__name__, str(e)[:120], flush=True)
+            return "", "xlsx", "مقدرتش أفتح ملف الإكسل"
+    if low.endswith((".csv", ".txt")):
+        txt = ""
+        for enc in ("utf-8-sig", "utf-8", "cp1256", "latin-1"):
+            try:
+                txt = blob.decode(enc)
+                break
+            except Exception:
+                txt = ""
+        if not txt:
+            return "", "csv", "مقدرتش أقرا الملف"
+        return txt[:DOC_MAX_CHARS], "csv", ""
+    if low.endswith(".docx"):
+        try:
+            import io as _io
+            import docx
+            d = docx.Document(_io.BytesIO(blob))
+            txt = "\n".join(p.text for p in d.paragraphs if p.text).strip()
+            return txt[:DOC_MAX_CHARS], "docx", ""
+        except Exception as e:
+            print("docx read error", type(e).__name__, str(e)[:120], flush=True)
+            return "", "docx", "مقدرتش أفتح ملف الوورد"
+    return "", "other", "نوع-مش-مدعوم"
+
+
+def doc_reply(u, name, blob, question=""):
+    """قراءة ملف مرفوع والرد منه: ملخص أو إجابة سؤال."""
+    txt, kind, err = doc_text(name, blob)
+    if err:
+        if err == "صور-مش-نص":
+            return ("الـPDF ده صفحاته صور مش نص، فمش قادر أقرا الكلام منه. "
+                    "ابعت صورة الصفحة اللي تهمك في الشات وأنا أقراها من الصورة.")
+        if err == "نوع-مش-مدعوم":
+            return "النوع ده مش مدعوم. المدعوم: PDF (نص)، Excel (xlsx)، CSV، Word (docx)."
+        return err + ". جرب ملف تاني."
+    q = (question or "").strip() or "لخّص الملف في 5 سطور: أهم الأرقام والأسماء والنقاط."
+    prompt = ("طلب المستخدم: " + q + "\n\nمحتوى الملف (" + (name or "") + "):\n" + txt[:12000]
+              + "\n\n---\nجاوب بالعامية المصرية من محتوى الملف بس. "
+              "لو الطلب مش موجود فيه قول إنه مش موجود، وماتألفش أرقام.")
+    ans = ""
+    if _ASK:
+        try:
+            ans = clean_reply(_ASK("انت بتحلل ملف بيرفعه المستخدم وبتجاوب من محتواه بس، بالعامية المصرية.",
+                                   prompt, 0.2, 700) or "")
+        except Exception as e:
+            print("doc answer error", type(e).__name__, str(e)[:100], flush=True)
+    if not ans:
+        ans = "قريت الملف. أول اللي فيه:\n" + txt[:800]
+    return ans.strip() + "\n\n(الملف: " + (name or "") + " · " + str(len(txt)) + " حرف اتقروا)"
+
+
 _URL_RE = re.compile(r"https?://[^\s<>\"')\]]+")
 LINK_MAX_CHARS = 9000
 
@@ -3795,6 +3919,35 @@ def _handle(h, method, path, raw):
         _respond(h, 200, data, mime, headers={"Content-Disposition": 'attachment; filename="' + name + '"'})
         return True
 
+    if method == "POST" and path == "/app/chat/doc":
+        if not u:
+            _respond(h, 401, json.dumps({"error": "مش مسجل دخول"}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        if not _csrf_ok(h, form, js):
+            _respond(h, 403, json.dumps({"error": "الجلسة قديمة، اعمل تحديث"}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        name = (js.get("name") or "file")[:120]
+        try:
+            blob = base64.b64decode(js.get("file") or "", validate=False)
+        except Exception:
+            blob = b""
+        text = (js.get("message") or "").strip()[:500]
+        print("doc post", u["id"], len(blob), name[-8:], flush=True)
+        if len(blob) < 20:
+            _respond(h, 400, json.dumps({"error": "الملف فاضي أو مش واضح."}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        if len(blob) > DOC_MAX_BYTES:
+            _respond(h, 413, json.dumps({"error": "الملف كبير أوي (أقصى 8 ميجا)."}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        gate = voice_gate(u, text)
+        if gate:
+            _respond(h, 200, json.dumps({"reply": gate.get("reply", "")}, ensure_ascii=False), "application/json; charset=utf-8")
+            return True
+        reply = doc_reply(u, name, blob, text)
+        log_event(u["id"], "doc_read", name[:80])
+        _respond(h, 200, json.dumps({"reply": reply}, ensure_ascii=False), "application/json; charset=utf-8")
+        return True
+
     if method == "POST" and path == "/app/chat/image":
         if not u:
             _respond(h, 401, json.dumps({"error": "مش مسجل دخول"}, ensure_ascii=False), "application/json; charset=utf-8")
@@ -4010,5 +4163,6 @@ def _handle(h, method, path, raw):
         return True
 
     return False
+
 
 
