@@ -3004,7 +3004,7 @@ def make_drawing(kind, dims):
 
 IMG_DAILY = int(os.environ.get("IMAGE_DAILY_LIMIT") or "20")
 _IMAGEN_MODELS = ("imagen-4.0-generate-001", "imagen-4.0-fast-generate-001")
-_GEMINI_IMG_MODELS = ("gemini-2.5-flash-image", "gemini-2.0-flash-preview-image-generation")
+_GEMINI_IMG_MODELS = ("gemini-2.5-flash-image",)
 
 
 def image_used_today(uid):
@@ -3083,7 +3083,8 @@ def image_reply(u, text):
     b64, mime, err = gen_image(text)
     if not b64:
         print("image gen failed |", err[:200], flush=True)
-        return "مش قادر أولّد صورة دلوقتي. " + (("السبب: " + err[:140]) if err else "")
+        return ("مش قادر أولّد صورة دلوقتي. أقدر أعمل لك الأشكال الهندسية "
+                "(لوح، إطار، قطاع، زاوية، سمار، صامولة، واشر، ماسورة) وأطلعلك DXF و PDF على طول.")
     try:
         os.makedirs(_DL_DIR, exist_ok=True)
         tok = _dl_token()
