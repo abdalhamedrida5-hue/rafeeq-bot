@@ -3002,6 +3002,101 @@ def make_drawing(kind, dims):
     return tok, base
 
 
+IMG_DAILY = int(os.environ.get("IMAGE_DAILY_LIMIT") or "20")
+_IMAGEN_MODELS = ("imagen-4.0-generate-001", "imagen-4.0-fast-generate-001")
+_GEMINI_IMG_MODELS = ("gemini-2.5-flash-image", "gemini-2.0-flash-preview-image-generation")
+
+
+def image_used_today(uid):
+    try:
+        r = q1("SELECT count(*) FROM usage_events WHERE user_id=%s AND kind='image_gen' "
+               "AND created_at >= date_trunc('day', now())", (uid,))
+        return int(r[0]) if r else 0
+    except Exception:
+        return 0
+
+
+def gen_image(prompt):
+    """توليد صورة: Imagen الأول، وبعده موديل صور Gemini. بيرجّع (b64, mime, آخر خطأ)."""
+    import bot as _b
+    key = _b.GEMINI_KEY
+    last = ""
+    for model in _IMAGEN_MODELS:
+        url = ("https://generativelanguage.googleapis.com/v1beta/models/" + model
+               + ":predict?key=" + key)
+        body = {"instances": [{"prompt": (prompt or "")[:800]}], "parameters": {"sampleCount": 1}}
+        try:
+            d = _b.call(url, body, timeout=45)
+            for p in (d.get("predictions") or []):
+                b64 = p.get("bytesBase64Encoded") or ""
+                if b64:
+                    return b64, (p.get("mimeType") or "image/png"), ""
+            last = model + ": مفيش صورة في الرد"
+        except Exception as e:
+            last = model + ": " + type(e).__name__ + " " + str(e)[:140]
+            print("imagen fail", model, type(e).__name__, str(e)[:140], flush=True)
+    for model in _GEMINI_IMG_MODELS:
+        url = ("https://generativelanguage.googleapis.com/v1beta/models/" + model
+               + ":generateContent?key=" + key)
+        body = {"contents": [{"role": "user", "parts": [{"text": (prompt or "")[:800]}]}],
+                "generationConfig": {"responseModalities": ["IMAGE"]}}
+        try:
+            d = _b.call(url, body, timeout=45)
+            for cand in (d.get("candidates") or []):
+                for part in ((cand.get("content") or {}).get("parts") or []):
+                    inline = part.get("inlineData") or {}
+                    if inline.get("data"):
+                        return inline["data"], (inline.get("mimeType") or "image/png"), ""
+            last = model + ": مفيش صورة في الرد"
+        except Exception as e:
+            last = model + ": " + type(e).__name__ + " " + str(e)[:140]
+            print("genimg fail", model, type(e).__name__, str(e)[:140], flush=True)
+    return "", "", last
+
+
+_PIC_CREATE = ("ارسم", "إرسم", "اعمل لي", "إعمل لي", "اعمللي", "اعملي", "ولّد", "ولد لي", "صمم", "صورلي", "صوّرلي")
+_PIC_NOUN = ("صورة", "صوره", "رسمة", "رسمه", "تصميم")
+
+
+def want_picture(text):
+    """طلب صورة وصفية (مش شكل هندسي بأبعاد)؟"""
+    t = (text or "").strip()
+    if not t:
+        return False
+    w = want_drawing(t)
+    if w and w[0] != "unsupported":
+        return False
+    if ("رسمة" in t or "رسمه" in t) and not any(ch.isdigit() for ch in t):
+        return True
+    if any(n in t for n in ("صورة", "صوره", "تصميم")) and any(c in t for c in _PIC_CREATE):
+        return True
+    return False
+
+
+def image_reply(u, text):
+    """رد الصورة: يولّدها ويرجّع لينك تحميل، أو سبب واضح لو مش متاحة."""
+    if not want_picture(text):
+        return None
+    used = image_used_today(u["id"])
+    if used >= IMG_DAILY:
+        return "وصلت حد الصور النهارده (" + str(IMG_DAILY) + " صورة). جرّب تاني بكرة."
+    b64, mime, err = gen_image(text)
+    if not b64:
+        print("image gen failed |", err[:200], flush=True)
+        return "مش قادر أولّد صورة دلوقتي. " + (("السبب: " + err[:140]) if err else "")
+    try:
+        os.makedirs(_DL_DIR, exist_ok=True)
+        tok = _dl_token()
+        ext = ".png" if "png" in (mime or "") else ".jpg"
+        with open(_DL_DIR + "/" + tok + ext, "wb") as f:
+            f.write(base64.b64decode(b64))
+        log_event(u["id"], "image_gen", (text or "")[:80])
+    except Exception as e:
+        print("image save error", type(e).__name__, str(e)[:80], flush=True)
+        return "عملت الصورة بس مش قادر أحفظها."
+    return "اتفضل الصورة: /app/dl/" + tok + ext
+
+
 def drawing_reply(u, text):
     """رد الرسمة: ملفات جاهزة في سطر واحد، من غير شرح."""
     w = want_drawing(text)
@@ -3051,7 +3146,7 @@ def chat_text_stream(h, u, text):
         return True
     said = []
     try:
-        dr = drawing_reply(u, text)
+        dr = drawing_reply(u, text) or image_reply(u, text)
         if dr:
             said.append(dr)
             _nd(h, {"t": "delta", "text": dr})
