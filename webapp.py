@@ -829,6 +829,15 @@ def tools_card(user, tok):
     <button class="btn" style="margin-top:8px">طلّع الملف</button>
   </form>
 </div>
+<div class="card" style="margin:0 0 12px">
+  <h3>افتح لينك واقرأ الصفحة</h3>
+  <p class="muted">حط اللينك (وزوّد سؤال لو عايز) ورفيق يقرا الصفحة ويجاوب منها بمصدرها.</p>
+  <form method="POST" action="/app/chat">
+    <input type="hidden" name="_csrf" value="__T__">
+    <input name="message" dir="ltr" placeholder="https://example.com/page" autocomplete="off" style="margin-bottom:8px">
+    <button class="btn blue">اقرأ الصفحة</button>
+  </form>
+</div>
 <div class="grid two">
   <div class="card" style="margin:0">
     <h3>مجسم STL للطباعة ثلاثية الأبعاد</h3>
@@ -3098,6 +3107,44 @@ def image_reply(u, text):
     return "اتفضل الصورة: /app/dl/" + tok + ext
 
 
+_URL_RE = re.compile(r"https?://[^\s<>\"')\]]+")
+LINK_MAX_CHARS = 9000
+
+
+def link_reply(u, text):
+    """أداة فتح لينك: تقرا الصفحة (بحد حجم ووقت) وترد منها بمصدرها."""
+    m = _URL_RE.search(text or "")
+    if not m:
+        return None
+    url = m.group(0).rstrip(".,;؛:)»")
+    import bot as _b
+    try:
+        title, body = _b.fetch_page(url)
+    except Exception as e:
+        print("link read error", url[:80], type(e).__name__, str(e)[:100], flush=True)
+        return ("مش قادر أفتح اللينك ده. اتأكد إنه شغال ومش محتاج تسجيل دخول، "
+                "أو ابعتلي النص نفسه وأنا أشتغل عليه.")
+    body = (body or "").strip()
+    if len(body) < 120:
+        return "فتحت اللينك بس مفيش نص أقراه فيه (يمكن صفحة جافاسكريبت أو محتاجة تسجيل دخول)."
+    body = body[:LINK_MAX_CHARS]
+    q = _URL_RE.sub(" ", text or "").strip()
+    ask = q or "لخّص الصفحة في 3 سطور"
+    prompt = ("طلب المستخدم: " + ask + "\n\nنص الصفحة (" + url + "):\n" + body[:7000]
+              + "\n\n---\nجاوب بالعامية المصرية من نص الصفحة دي بس. "
+              "لو الإجابة مش موجودة في النص قول إنها مش موجودة فيه، وماتألفش.")
+    ans = ""
+    if _ASK:
+        try:
+            ans = clean_reply(_ASK("انت بتقرا صفحة ويب وبتجاوب من نصها بس، بالعامية المصرية.", prompt, 0.2, 450) or "")
+        except Exception as e:
+            print("link answer error", type(e).__name__, str(e)[:100], flush=True)
+    if not ans:
+        ans = "قريت الصفحة. أهم اللي فيها:\n" + body[:600]
+    src = (title or url)
+    return ans.strip() + "\n\nالمصدر: " + src[:120] + " — " + url
+
+
 def drawing_reply(u, text):
     """رد الرسمة: ملفات جاهزة في سطر واحد، من غير شرح."""
     w = want_drawing(text)
@@ -3152,6 +3199,8 @@ def chat_text_stream(h, u, text):
             dr = image_reply(u, text)
         if not dr:
             dr = drawing_reply(u, text)
+        if not dr:
+            dr = link_reply(u, text)
         if dr:
             said.append(dr)
             _nd(h, {"t": "delta", "text": dr})
@@ -3215,8 +3264,8 @@ def chat_answer(u, text, mode="text"):
         return {"reply": limit_message(lim)}
     _tc = time.time()
     try:
-        reply = ""
-        if _needs_web(text):
+        reply = link_reply(u, text) or ""
+        if not reply and _needs_web(text):
             reply = _web_answer(text, voice=(mode == "voice"))
             print("TIMING web_answer", round(time.time() - _tc, 2), flush=True)
         if not reply and _needs_web(text):
