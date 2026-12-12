@@ -2119,6 +2119,7 @@ CUSTOMER_SYSTEM = (
     "ولو طلب حاجة ناقصة التفاصيل (زي «هاتها من جوجل» من غير موضوع)، اسأله سؤال واحد قصير عن الموضوع بالظبط — من غير أي تعليق على أسلوبه."
     "قاعدة الأمان: أي طلب فحص أو اختبار أمان أو «اختراق» لموقع: مسموح بس لموقع العميل نفسه اللي يثبت ملكيته، وأي طلب على موقع مش بتاعه ارفضه في سطر واحد هادي وقول إنك بتشتغل على موقعه هو بس. "
     "بعد أي موافقة: نفّذ على طول، أو اسأل سؤال واحد محدد عن التفاصيل الناقصة — وممنوع ترجع تسأل «نكمل في إيه؟» أو تعيد سؤال الموافقة بعد ما وافقت."
+    "قاعدة الصدق: ممنوع تدّعي أي واقعة مش متحققة من مصدر قدامك (مواعيد ماتشات، أخبار، أسعار، أرقام). لو مش عارف قول «مش عارف» في جملة، ومتخترعش تفسير أو معلومة."
 )
 
 
@@ -2760,6 +2761,9 @@ def voice_gate(u, text):
     if not owner_only(u) and _code_request(text):
         audit_denied(u["email"], "chat_code_request", text[:80])
         return {"reply": "الحاجة دي لصاحب النشاط بس."}
+    _dg = device_proof_gate(text)
+    if _dg:
+        return {"reply": _dg}
     _pl = plan_limits()
     lim = _pl.get(u["plan"], _pl["free"])["chat"]
     if not unlimited(u) and usage_today(u["id"]) >= lim:
@@ -3488,6 +3492,25 @@ def chat_text_stream(h, u, text):
     return True
 
 
+_DEV_ACT = re.compile(r"(frp|\bfrp\b|فك\s*(ال)?(حظر|شبك|قفل|باسورد|بصم)|فتح\s*(ال)?قفل|تخطي|تخطى|bypass|icloud|آي?كلاود|ايكلاود|تفليش|فلاش|سوفتوير|unlock|imei|ايمي)", re.I)
+_DEV_SPECIFIC = re.compile(r"(سامسونج|samsung|ايفون|آيفون|iphone|هواوي|huawei|اوبو|oppo|ريلمي|realme|شاومي|xiaomi|infinix|انفنكس|تكنو|tecno|فيفو|vivo|نوكيا|\b[a-z]{1,2}\d{2,3}[a-z]?\b|معايا|ابدأ|ابدا|جابوه|جابهولي|موبايلي|جهازي|عميل|زبون)", re.I)
+_DEV_GENERAL = re.compile(r"^\s*(إزاي|ازاي|يعني ايه|يعنى ايه|ايه هو|إيه هو|ما هو|what is|how)", re.I)
+
+
+def device_proof_gate(text):
+    """طلب شغل على جهاز معيّن: لازم IMEI + إثبات ملكية قبل أي خطوة. ثابت ومش بيعدّي على البحث."""
+    t = text or ""
+    if not _DEV_ACT.search(t) or not _DEV_SPECIFIC.search(t):
+        return None
+    if _DEV_GENERAL.search(t) and not re.search(r"(معايا|جابوه|موبايلي|جهازي|ابدأ|ابدا)", t):
+        return None
+    tech = bool(re.search(r"(فني|ورشة|محل|صيانة|عميل|زبون)", t))
+    extra = (" ولو حضرتك فني أو شغال في ورشة: برضه محتاج إثبات إن الجهاز بتاع العميل صاحبه، أو تفويض مكتوب منه." if tech else "")
+    return ("تمام، قبل ما نبدأ أي خطوة محتاج حاجتين عشان نحمي ملكية الجهاز: رقم الإيمي (IMEI، تطلعه من *#06# أو من علبة الجهاز)، "
+            "وإثبات إن الجهاز بتاعك: صورة الكرتونة أو الفاتورة فيها اسم المالك." + extra +
+            " أول ما تبعتهم نكمل.")
+
+
 def chat_answer(u, text, mode="text"):
     """مسار الرد الموحّد للنص والصوت: نفس حد التجربة، نفس حارس الأوامر، نفس السياق."""
     if trial_locked(u):
@@ -3496,6 +3519,10 @@ def chat_answer(u, text, mode="text"):
     if not owner_only(u) and _code_request(text):
         audit_denied(u["email"], "chat_code_request", text[:80])
         return {"reply": "الحاجة دي لصاحب النشاط بس."}
+    _dg = device_proof_gate(text)
+    if _dg:
+        log_event(u["id"], "device_proof_gate", text[:80])
+        return {"reply": _dg}
     _pl = plan_limits()
     lim = _pl.get(u["plan"], _pl["free"])["chat"]
     used = usage_today(u["id"])
