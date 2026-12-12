@@ -41,9 +41,9 @@ PW_AUTH = (os.environ.get("ENABLE_PASSWORD_AUTH", "0").strip() in ("1", "true", 
 PLAN_AR = {"free": "مجاني", "monthly": "شهري", "yearly": "سنوي"}
 PLAN_PRICE = {"monthly": 249, "yearly": 2490}
 PLAN_DAYS = {"monthly": 30, "yearly": 365}
-PLAN_LIMIT = {"free": {"chat": 10, "tools": 1, "images": 3},
-              "monthly": {"chat": 200, "tools": 100, "images": 20},
-              "yearly": {"chat": 200, "tools": 100, "images": 20}}
+PLAN_LIMIT = {"free": {"chat": 10, "tools": 1, "images": 3, "sends": 3},
+              "monthly": {"chat": 200, "tools": 100, "images": 20, "sends": 20},
+              "yearly": {"chat": 200, "tools": 100, "images": 20, "sends": 20}}
 _PL = {"v": None, "at": 0.0}
 
 
@@ -60,7 +60,7 @@ def plan_limits():
             if isinstance(data, dict):
                 for plan, vals in data.items():
                     if plan in out and isinstance(vals, dict):
-                        for k in ("chat", "tools", "images"):
+                        for k in ("chat", "tools", "images", "sends"):
                             if k in vals:
                                 try:
                                     out[plan][k] = max(0, int(vals[k]))
@@ -300,7 +300,9 @@ def _limits_card():
                  '<td><input name="' + plan + '_tools" type="number" min="0" max="100000" value="'
                  + str(v.get("tools", 0)) + '" style="width:90px"></td>'
                  '<td><input name="' + plan + '_images" type="number" min="0" max="100000" value="'
-                 + str(v.get("images", 0)) + '" style="width:90px"></td></tr>')
+                 + str(v.get("images", 0)) + '" style="width:90px"></td>'
+                 '<td><input name="' + plan + '_sends" type="number" min="0" max="100000" value="'
+                 + str(v.get("sends", 0)) + '" style="width:90px"></td></tr>')
     return ("""
 <div class="card">
   <h2>حدود الباقات</h2>
@@ -309,7 +311,7 @@ def _limits_card():
     <input type="hidden" name="_csrf" value="__CSRF__">
     <input type="hidden" name="which" value="limits">
     <table style="width:100%">
-      <tr><th>الباقة</th><th>رسايل/يوم</th><th>ملفات/يوم</th><th>صور/يوم</th></tr>
+      <tr><th>الباقة</th><th>رسايل/يوم</th><th>ملفات/يوم</th><th>صور/يوم</th><th>إيميلات/يوم</th></tr>
       """ + rows + """
     </table>
     <button class="btn blue" name="action" value="save" style="margin-top:12px;width:100%;padding:14px">احفظ الحدود</button>
@@ -582,7 +584,7 @@ def is_admin(u):
 
 def usage_today(uid):
     try:
-        r = q1("SELECT count(*) FROM usage_events WHERE user_id=%s AND created_at >= date_trunc('day', now())", (uid,))
+        r = q1("SELECT count(*) FROM usage_events WHERE user_id=%s AND created_at >= date_trunc('day', now()) AND kind NOT IN ('send_email','send_failed','send_wa','send_cancel','send_preview')", (uid,))
         return int(r[0]) if r else 0
     except Exception:
         return 0
@@ -2764,6 +2766,8 @@ def voice_gate(u, text):
     _dg = device_proof_gate(text)
     if _dg:
         return {"reply": _dg}
+    if _send_intent(text):
+        return {"reply": "افتح صفحة الإرسال في الموقع واكتب المستلم والنص بنفسك. هتشوف معاينة وتأكد قبل أي إرسال."}
     _pl = plan_limits()
     lim = _pl.get(u["plan"], _pl["free"])["chat"]
     if not unlimited(u) and usage_today(u["id"]) >= lim:
@@ -3492,6 +3496,284 @@ def chat_text_stream(h, u, text):
     return True
 
 
+# ================= أدوات الإرسال: SMTP بتاع العميل + معاينة وتأكيد + رابط واتساب =================
+_SEND_KINDS = ("send_email", "send_failed", "send_wa", "send_cancel", "send_preview")
+_SEND_READY = {"ok": False}
+DRAFT_TTL = 900
+
+
+def _send_schema():
+    if _SEND_READY["ok"]:
+        return
+    q("""CREATE TABLE IF NOT EXISTS user_smtp (
+        user_id BIGINT PRIMARY KEY, host TEXT NOT NULL, port INT NOT NULL, username TEXT NOT NULL,
+        pw_enc TEXT NOT NULL, from_addr TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())""")
+    q("""CREATE TABLE IF NOT EXISTS send_drafts (
+        id TEXT PRIMARY KEY, user_id BIGINT NOT NULL, kind TEXT NOT NULL, to_addr TEXT NOT NULL,
+        subject TEXT NOT NULL DEFAULT '', body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+        err TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now(), sent_at TIMESTAMPTZ)""")
+    _SEND_READY["ok"] = True
+
+
+def _fernet():
+    """Fernet من مكتبة cryptography. المفتاح مشتق من SESSION_SECRET: لو اتغيّر، أي SMTP مربوط لازم يتربط تاني."""
+    if not SECRET:
+        raise RuntimeError("no session secret")
+    from cryptography.fernet import Fernet
+    k = hmac.new(SECRET.encode(), b"rfq-smtp-fernet-v1", hashlib.sha256).digest()
+    return Fernet(base64.urlsafe_b64encode(k))
+
+
+def enc_secret(plain):
+    return _fernet().encrypt(plain.encode("utf-8")).decode()
+
+
+def dec_secret(tok):
+    return _fernet().decrypt(tok.encode()).decode("utf-8")
+
+
+def _host_public(host):
+    """يمنع SMTP على عناوين داخلية (حماية من SSRF)."""
+    import socket
+    import ipaddress
+    if not host or len(host) > 120 or not re.match(r"^[A-Za-z0-9.-]+$", host) or "." not in host:
+        return False
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except Exception:
+        return False
+    for inf in infos:
+        ip = ipaddress.ip_address(inf[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return False
+    return bool(infos)
+
+
+def _smtp_connect(host, port, username, password, timeout=20):
+    import smtplib
+    import ssl
+    ctx = ssl.create_default_context()
+    if int(port) == 465:
+        sm = smtplib.SMTP_SSL(host, int(port), timeout=timeout, context=ctx)
+    else:
+        sm = smtplib.SMTP(host, int(port), timeout=timeout)
+        sm.ehlo()
+        sm.starttls(context=ctx)
+        sm.ehlo()
+    sm.login(username, password)
+    return sm
+
+
+def smtp_get(uid):
+    _send_schema()
+    r = q1("SELECT host,port,username,pw_enc,from_addr FROM user_smtp WHERE user_id=%s", (uid,))
+    if not r:
+        return None
+    return {"host": r[0], "port": int(r[1]), "username": r[2], "pw_enc": r[3], "from": r[4]}
+
+
+def sends_today(uid):
+    try:
+        r = q1("SELECT count(*) FROM usage_events WHERE user_id=%s AND kind='send_email' AND created_at >= date_trunc('day', now())", (uid,))
+        return int(r[0]) if r else 0
+    except Exception:
+        return 0
+
+
+def _send_limit(u):
+    pl = plan_limits()
+    return int(pl.get(u["plan"], pl["free"]).get("sends", 0))
+
+
+def _clean_line(s, n):
+    return re.sub(r"[\r\n\t]+", " ", (s or "")).strip()[:n]
+
+
+def _send_card(u, t, msg="", err=""):
+    sm = smtp_get(u["id"])
+    lim = _send_limit(u)
+    used = sends_today(u["id"])
+    note = ""
+    if msg:
+        note += '<div class="card" style="border-color:#238636"><b>' + html.escape(msg) + '</b></div>'
+    if err:
+        note += '<div class="card" style="border-color:#9e6a03;background:#2d2100"><b>' + html.escape(err) + '</b></div>'
+    hid = '<input type="hidden" name="_csrf" value="' + html.escape(t) + '">'
+    if sm:
+        conn = ('<p>مربوط: <b>' + html.escape(sm["from"]) + '</b> عن طريق ' + html.escape(sm["host"]) + ':' + str(sm["port"]) +
+                '<br><span class="muted">الباسورد متخزن مشفّر ومش بيظهر تاني لأي حد.</span></p>'
+                '<form method="POST" action="/app/send/smtp">' + hid +
+                '<button class="btn" name="action" value="delete">افصل الإيميل</button></form>')
+    else:
+        conn = ('<p class="muted">اربط إيميلك الأول. لو جيميل: فعّل التحقق بخطوتين وأنشئ «App Password» وحطه هنا (مش باسورد حسابك). '
+                'رفيق بيبعت من إيميلك انت، ومفيش مفاتيح عامة.</p>'
+                '<form method="POST" action="/app/send/smtp" autocomplete="off">' + hid +
+                '<input name="host" placeholder="السيرفر (مثال: smtp.gmail.com)" required>'
+                '<input name="port" type="number" placeholder="البورت: 587 أو 465" value="587" required style="margin-top:8px">'
+                '<input name="username" placeholder="الإيميل / اسم المستخدم" autocomplete="off" required style="margin-top:8px">'
+                '<input name="password" type="password" placeholder="App Password" autocomplete="new-password" required style="margin-top:8px">'
+                '<button class="btn blue" name="action" value="save" style="margin-top:10px">اربط واختبر الاتصال</button></form>')
+    compose = ""
+    if sm:
+        compose = ('<div class="card"><h2>إيميل جديد</h2><p class="muted">هتشوف معاينة وتأكد قبل ما أي حاجة تتبعت. المستلم لازم تكتبه انت.</p>'
+                   '<form method="POST" action="/app/send/preview">' + hid +
+                   '<input name="to" type="email" placeholder="المستلم" required>'
+                   '<input name="subject" placeholder="الموضوع" maxlength="150" required style="margin-top:8px">'
+                   '<textarea name="body" placeholder="النص" rows="7" maxlength="5000" required style="margin-top:8px;width:100%"></textarea>'
+                   '<button class="btn blue" style="margin-top:10px">معاينة</button></form></div>')
+    wa = ('<div class="card"><h2>واتساب</h2><p class="muted">بنجهز لك رابط فيه الرسالة جاهزة، وانت اللي بتدوس وتبعت من واتسابك.</p>'
+          '<form method="POST" action="/app/send/wa">' + hid +
+          '<input name="phone" placeholder="الرقم بكود الدولة (مثال: 201012345678)" inputmode="numeric" required>'
+          '<textarea name="text" placeholder="نص الرسالة" rows="4" maxlength="1500" required style="margin-top:8px;width:100%"></textarea>'
+          '<button class="btn" style="margin-top:10px">جهّز الرابط</button></form></div>')
+    return (note + '<div class="card"><h2>الإرسال</h2><p class="muted">النهارده: ' + str(used) + ' من ' + str(lim) +
+            ' إيميل. أي إرسال لازم ضغطة تأكيد منك.</p></div>'
+            '<div class="card"><h2>إيميلك (SMTP)</h2>' + conn + '</div>' + compose + wa)
+
+
+def _preview_page(u, d, t, err=""):
+    hid = '<input type="hidden" name="_csrf" value="' + html.escape(t) + '"><input type="hidden" name="id" value="' + html.escape(d["id"]) + '">'
+    e = ('<div class="card" style="border-color:#9e6a03;background:#2d2100"><b>' + html.escape(err) + '</b></div>') if err else ""
+    return (e + '<div class="card"><h2>معاينة قبل الإرسال</h2>'
+            '<p><span class="muted">من:</span> ' + html.escape(d["from"]) + '</p>'
+            '<p><span class="muted">إلى:</span> <b>' + html.escape(d["to"]) + '</b></p>'
+            '<p><span class="muted">الموضوع:</span> <b>' + html.escape(d["subject"]) + '</b></p>'
+            '<pre style="white-space:pre-wrap;background:#0d1117;padding:12px;border-radius:8px">' + html.escape(d["body"]) + '</pre>'
+            '<form method="POST" action="/app/send/confirm" style="display:inline">' + hid +
+            '<button class="btn blue">أكّد وابعت</button></form> '
+            '<form method="POST" action="/app/send/cancel" style="display:inline">' + hid +
+            '<button class="btn">إلغاء</button></form></div>')
+
+
+def send_handle(h, u, method, path, form, js):
+    """بيرجع True لو الطلب ده بتاع الإرسال. كل المدخلات من فورم صاحب الحساب بس: ولا حاجة جاية من صفحة أو ملف."""
+    t, sc = _tok_for(h)
+
+    def reply(body, code=200):
+        _respond(h, code, page("الإرسال", body, user=u), set_cookies=sc)
+        return True
+    if not u:
+        _redirect(h, "/")
+        return True
+    try:
+        _send_schema()
+    except Exception as e:
+        print("send schema error", type(e).__name__, str(e)[:100], flush=True)
+        return reply('<div class="card"><h2>الإرسال مش متاح دلوقتي</h2></div>', 503)
+    if method == "GET":
+        return reply(_send_card(u, t))
+    if not _csrf_ok(h, form, js):
+        return reply(_send_card(u, t, err="الجلسة قديمة، حاول تاني."), 403)
+    f = form or js
+
+    if path == "/app/send/smtp":
+        if (f.get("action") or "") == "delete":
+            q("DELETE FROM user_smtp WHERE user_id=%s", (u["id"],))
+            audit(u["email"], "smtp_removed", "")
+            return reply(_send_card(u, t, msg="الإيميل اتفصل واتمسح."))
+        if not rate_ok("smtpsave:" + str(u["id"]), 8, 3600):
+            return reply(_send_card(u, t, err="محاولات كتير. جرب بعد شوية."), 429)
+        host = (f.get("host") or "").strip().lower()
+        try:
+            port = int((f.get("port") or "0").strip())
+        except Exception:
+            port = 0
+        user_n = _clean_line(f.get("username"), 160)
+        pw = (f.get("password") or "").replace(" ", "")[:200]
+        if port not in (465, 587) or not user_n or not pw:
+            return reply(_send_card(u, t, err="البورت لازم 587 أو 465، والإيميل والباسورد مطلوبين."))
+        if not _host_public(host):
+            return reply(_send_card(u, t, err="السيرفر مش مقبول. لازم يكون اسم سيرفر عام مش عنوان داخلي."))
+        try:
+            c = _smtp_connect(host, port, user_n, pw)
+            c.quit()
+        except Exception as e:
+            print("smtp test failed", type(e).__name__, str(e)[:80], flush=True)
+            return reply(_send_card(u, t, err="الاتصال فشل: السيرفر أو الإيميل أو الـApp Password غلط."))
+        frm = user_n if _email_ok(user_n) else ""
+        if not frm:
+            return reply(_send_card(u, t, err="اسم المستخدم لازم يكون إيميل كامل."))
+        q("""INSERT INTO user_smtp (user_id,host,port,username,pw_enc,from_addr,updated_at) VALUES (%s,%s,%s,%s,%s,%s,now())
+             ON CONFLICT (user_id) DO UPDATE SET host=EXCLUDED.host,port=EXCLUDED.port,username=EXCLUDED.username,
+             pw_enc=EXCLUDED.pw_enc,from_addr=EXCLUDED.from_addr,updated_at=now()""",
+          (u["id"], host, port, user_n, enc_secret(pw), frm))
+        audit(u["email"], "smtp_saved", host + ":" + str(port))
+        return reply(_send_card(u, t, msg="الإيميل اتربط واتجرّب الاتصال بنجاح."))
+
+    if path == "/app/send/wa":
+        phone = re.sub(r"\D", "", f.get("phone") or "")
+        text = (f.get("text") or "").strip()[:1500]
+        if not (8 <= len(phone) <= 15) or not text:
+            return reply(_send_card(u, t, err="اكتب الرقم بكود الدولة والنص."))
+        link = "https://wa.me/" + phone + "?text=" + urllib.parse.quote(text, safe="")
+        log_event(u["id"], "send_wa", phone[:4] + "…" + phone[-2:])
+        return reply('<div class="card"><h2>رابط واتساب جاهز</h2><p><span class="muted">إلى:</span> <b>+' + html.escape(phone) + '</b></p>'
+                     '<pre style="white-space:pre-wrap;background:#0d1117;padding:12px;border-radius:8px">' + html.escape(text) + '</pre>'
+                     '<p><a class="btn blue" href="' + html.escape(link) + '" target="_blank" rel="noopener">افتح واتساب وابعت</a></p>'
+                     '<p class="muted">مفيش حاجة اتبعتت. انت اللي بتدوس إرسال من واتسابك.</p></div>')
+
+    if path == "/app/send/preview":
+        sm = smtp_get(u["id"])
+        if not sm:
+            return reply(_send_card(u, t, err="اربط إيميلك الأول."))
+        to = (f.get("to") or "").strip()
+        subj = _clean_line(f.get("subject"), 150)
+        body = (f.get("body") or "").replace("\r\n", "\n").strip()[:5000]
+        if not _email_ok(to) or re.search(r"[,;\s]", to) or len(to) > 120 or not subj or not body:
+            return reply(_send_card(u, t, err="مستلم واحد بإيميل صحيح، وموضوع، ونص."))
+        did = secrets.token_urlsafe(18)
+        q("INSERT INTO send_drafts (id,user_id,kind,to_addr,subject,body) VALUES (%s,%s,'email',%s,%s,%s)", (did, u["id"], to, subj, body))
+        log_event(u["id"], "send_preview", to[:120])
+        return reply(_preview_page(u, {"id": did, "from": sm["from"], "to": to, "subject": subj, "body": body}, t))
+
+    if path in ("/app/send/confirm", "/app/send/cancel"):
+        did = (f.get("id") or "").strip()[:60]
+        if path == "/app/send/cancel":
+            r = q1("UPDATE send_drafts SET status='cancelled' WHERE id=%s AND user_id=%s AND status='pending' RETURNING to_addr", (did, u["id"]))
+            if r:
+                log_event(u["id"], "send_cancel", r[0][:120])
+            return reply(_send_card(u, t, msg="اتلغى. مفيش حاجة اتبعتت."))
+        sm = smtp_get(u["id"])
+        if not sm:
+            return reply(_send_card(u, t, err="اربط إيميلك الأول."))
+        lim = _send_limit(u)
+        if not unlimited(u) and sends_today(u["id"]) >= lim:
+            return reply(_send_card(u, t, err="وصلت حد الإرسال اليومي (" + str(lim) + ")."), 429)
+        r = q1("""UPDATE send_drafts SET status='sending' WHERE id=%s AND user_id=%s AND status='pending'
+                  AND created_at > now() - interval '%d seconds' RETURNING to_addr,subject,body""" % ("%s", "%s", DRAFT_TTL), (did, u["id"]))
+        if not r:
+            return reply(_send_card(u, t, err="المعاينة دي خلصت أو اتبعتت أو اتلغت قبل كده. اعمل واحدة جديدة."))
+        to, subj, body = r
+        try:
+            from email.message import EmailMessage
+            m = EmailMessage()
+            m["From"] = sm["from"]
+            m["To"] = to
+            m["Subject"] = subj
+            m.set_content(body)
+            c = _smtp_connect(sm["host"], sm["port"], sm["username"], dec_secret(sm["pw_enc"]))
+            try:
+                c.send_message(m)
+            finally:
+                try:
+                    c.quit()
+                except Exception:
+                    pass
+        except Exception as e:
+            q("UPDATE send_drafts SET status='failed', err=%s WHERE id=%s", (type(e).__name__, did))
+            log_event(u["id"], "send_failed", to[:120] + " " + type(e).__name__)
+            print("send failed", type(e).__name__, str(e)[:100], flush=True)
+            return reply(_send_card(u, t, err="الإرسال فشل (" + type(e).__name__ + "). مفيش حاجة وصلت."))
+        q("UPDATE send_drafts SET status='sent', sent_at=now() WHERE id=%s", (did,))
+        log_event(u["id"], "send_email", to[:120])
+        return reply(_send_card(u, t, msg="اتبعت إلى " + to + "."))
+    return False
+
+
+def _send_intent(text):
+    return bool(re.search(r"(ابعت|ابعتلي|ارسل|أرسل|بعت|اكتب)\S*\s.*(ايميل|إيميل|ميل|email|mail|واتس|whatsapp)", text or "", re.I))
+
+
 _DEV_ACT = re.compile(r"(frp|\bfrp\b|فك\s*(ال)?(حظر|شبك|قفل|باسورد|بصم)|فتح\s*(ال)?قفل|تخطي|تخطى|bypass|icloud|آي?كلاود|ايكلاود|تفليش|فلاش|سوفتوير|unlock|imei|ايمي)", re.I)
 _DEV_SPECIFIC = re.compile(r"(سامسونج|samsung|ايفون|آيفون|iphone|هواوي|huawei|اوبو|oppo|ريلمي|realme|شاومي|xiaomi|infinix|انفنكس|تكنو|tecno|فيفو|vivo|نوكيا|\b[a-z]{1,2}\d{2,3}[a-z]?\b|معايا|ابدأ|ابدا|جابوه|جابهولي|موبايلي|جهازي|عميل|زبون)", re.I)
 _DEV_GENERAL = re.compile(r"^\s*(إزاي|ازاي|يعني ايه|يعنى ايه|ايه هو|إيه هو|ما هو|what is|how)", re.I)
@@ -3523,6 +3805,8 @@ def chat_answer(u, text, mode="text"):
     if _dg:
         log_event(u["id"], "device_proof_gate", text[:80])
         return {"reply": _dg}
+    if _send_intent(text):
+        return {"reply": "تمام. افتح صفحة الإرسال: /app/send. اكتب المستلم والنص بنفسك، وهتشوف معاينة وتأكد قبل ما أي حاجة تتبعت. الإيميل بيتبعت من إيميلك انت، والواتساب برابط انت اللي بتدوسه."}
     _pl = plan_limits()
     lim = _pl.get(u["plan"], _pl["free"])["chat"]
     used = usage_today(u["id"])
@@ -3997,7 +4281,7 @@ def _handle(h, method, path, raw):
             data = {}
             for plan in ("free", "monthly", "yearly"):
                 vals = {}
-                for k in ("chat", "tools", "images"):
+                for k in ("chat", "tools", "images", "sends"):
                     try:
                         vals[k] = max(0, min(100000, int((form.get(plan + "_" + k) or "0").strip() or 0)))
                     except Exception:
@@ -4222,6 +4506,9 @@ def _handle(h, method, path, raw):
                 print("voice all tts failed", tries, flush=True)
         _respond(h, 200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
         return True
+
+    if path in ("/app/send", "/app/send/smtp", "/app/send/wa", "/app/send/preview", "/app/send/confirm", "/app/send/cancel") and method in ("GET", "POST"):
+        return send_handle(h, u, method, path, form, js)
 
     if method == "GET" and path == "/admin":
         if not owner_only(u):
