@@ -912,7 +912,7 @@ def answer_from_pages(q, hits, want_date=True, deadline=None):
                   "وبعدها التاريخ اللي في الصفحة لو مذكور (زي: بتاريخ 10 ديسمبر 2026). "
                   "ممنوع مقدمة وممنوع سؤال وممنوع أي كلام زيادة. لو مفيش رقم واضح اكتب: مفيش رقم.")
         try:
-            ans = ask_once("انت بتقرا صفحة ويب وبتجاوب سؤال بالعامية المصرية من غير أي زيادة.", prompt, 0.2, 300, budget=5)
+            ans = ask_once("انت بتقرا صفحة ويب وبتجاوب سؤال بالعامية المصرية من غير أي زيادة.", prompt, 0.2, 320, budget=9)
         except Exception as e:
             print("extract error", type(e).__name__, flush=True)
             ans = None
@@ -1135,7 +1135,7 @@ def answer_from_snippets(q, hits, deadline=None):
               "وفي آخر السطر اكتب رقم المقتطف اللي خدت منه بالشكل ده: #2")
     try:
         ans = ask_once("انت بتستخرج رقم أو معلومة من مقتطفات بحث وبتجاوب بالعامية المصرية في سطر واحد.",
-                       prompt, 0.2, 220, 4)
+                       prompt, 0.2, 240, 9)
     except TypeError:
         ans = ask_once("انت بتستخرج رقم أو معلومة من مقتطفات بحث وبتجاوب بالعامية المصرية في سطر واحد.",
                        prompt, 0.2, 220)
