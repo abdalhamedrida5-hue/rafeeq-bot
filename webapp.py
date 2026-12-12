@@ -1762,6 +1762,7 @@ __PLANBOX__
     <p>الخطة: <span class="badge ok">""" + html.escape(plan_ar) + """</span> &nbsp; ينتهي: <span class="muted">""" + exp + """</span></p>
     <p>استخدام النهارده: <span class="muted">""" + str(today) + """ من """ + str(lim["chat"]) + """</span></p>
     """ + admin_link + """
+    <p><a href="/app/send">إرسال إيميل / واتساب</a></p>
   </div>
   <div class="card">
     <h2>تفعيل كود</h2>
