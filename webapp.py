@@ -2109,9 +2109,9 @@ def _web_answer(text, voice=False):
             print("web answer error", type(e).__name__, str(e)[:120], flush=True)
     _t = threading.Thread(target=_run, daemon=True)
     _t.start()
-    _t.join(7.0)
+    _t.join(13.0)
     if "r" not in box:
-        print("web answer hard cap hit 7s", flush=True)
+        print("web answer hard cap hit 13s", flush=True)
         return ""
     reply, srcs = box["r"]
     if not reply:
@@ -3957,4 +3957,5 @@ def _handle(h, method, path, raw):
         return True
 
     return False
+
 
