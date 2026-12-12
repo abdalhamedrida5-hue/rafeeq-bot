@@ -3146,7 +3146,11 @@ def chat_text_stream(h, u, text):
         return True
     said = []
     try:
-        dr = drawing_reply(u, text) or image_reply(u, text)
+        dr = None
+        if want_picture(text):
+            dr = image_reply(u, text)
+        if not dr:
+            dr = drawing_reply(u, text)
         if dr:
             said.append(dr)
             _nd(h, {"t": "delta", "text": dr})
