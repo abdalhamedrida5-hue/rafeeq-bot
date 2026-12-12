@@ -3117,6 +3117,10 @@ def link_reply(u, text):
     if not m:
         return None
     url = m.group(0).rstrip(".,;؛:)»")
+    try:
+        url = urllib.parse.quote(url, safe=":/?#[]@!$&'()*+,;=%~")
+    except Exception:
+        pass
     import bot as _b
     try:
         title, body = _b.fetch_page(url)
