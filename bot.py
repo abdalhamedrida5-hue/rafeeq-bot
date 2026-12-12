@@ -790,14 +790,22 @@ def fetch_page(url):
     LINK_CACHE[url] = (now, title, text)
     return title, text
 
-def ask_once(system, prompt, temperature=0.4, max_tokens=900, budget=0):
+def extract_order():
+    """ترتيب موديلات الاستخراج: السريع الأول — دوره ينسخ رقم من نص موجود،
+    والـlite بيعمل ده كويس وبيرد في ثانية، والموديلات القوية بتضرب 429 على المجاني."""
+    lite = [m for m in MODELS if "lite" in m]
+    strong = [m for m in MODELS if "lite" not in m]
+    return lite + strong
+
+
+def ask_once(system, prompt, temperature=0.4, max_tokens=900, budget=0, fast=False):
     """One-shot model call with no chat history. budget>0: أقصى ثواني إجمالية لكل المحاولات."""
     _end = (time.time() + budget) if budget else 0
     body = {"system_instruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens,
                                  "thinkingConfig": {"thinkingBudget": 0}}}
-    order = model_order()
+    order = extract_order() if fast else model_order()
     for model in order:
         if _end and time.time() >= _end:
             print("once budget hit", flush=True)
@@ -912,7 +920,7 @@ def answer_from_pages(q, hits, want_date=True, deadline=None):
                   "وبعدها التاريخ اللي في الصفحة لو مذكور (زي: بتاريخ 10 ديسمبر 2026). "
                   "ممنوع مقدمة وممنوع سؤال وممنوع أي كلام زيادة. لو مفيش رقم واضح اكتب: مفيش رقم.")
         try:
-            ans = ask_once("انت بتقرا صفحة ويب وبتجاوب سؤال بالعامية المصرية من غير أي زيادة.", prompt, 0.2, 320, budget=9)
+            ans = ask_once("انت بتقرا صفحة ويب وبتجاوب سؤال بالعامية المصرية من غير أي زيادة.", prompt, 0.2, 320, budget=9, fast=True)
         except Exception as e:
             print("extract error", type(e).__name__, flush=True)
             ans = None
@@ -1135,7 +1143,7 @@ def answer_from_snippets(q, hits, deadline=None):
               "وفي آخر السطر اكتب رقم المقتطف اللي خدت منه بالشكل ده: #2")
     try:
         ans = ask_once("انت بتستخرج رقم أو معلومة من مقتطفات بحث وبتجاوب بالعامية المصرية في سطر واحد.",
-                       prompt, 0.2, 240, 9)
+                       prompt, 0.2, 240, 9, fast=True)
     except TypeError:
         ans = ask_once("انت بتستخرج رقم أو معلومة من مقتطفات بحث وبتجاوب بالعامية المصرية في سطر واحد.",
                        prompt, 0.2, 220)
