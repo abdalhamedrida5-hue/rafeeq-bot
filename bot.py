@@ -795,7 +795,8 @@ def ask_once(system, prompt, temperature=0.4, max_tokens=900, budget=0):
     _end = (time.time() + budget) if budget else 0
     body = {"system_instruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens}}
+            "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens,
+                                 "thinkingConfig": {"thinkingBudget": 0}}}
     order = model_order()
     for model in order:
         if _end and time.time() >= _end:
@@ -811,6 +812,10 @@ def ask_once(system, prompt, temperature=0.4, max_tokens=900, budget=0):
             print("once", model, "empty", flush=True)
         except urllib.error.HTTPError as e:
             print("once", model, "HTTP", e.code, flush=True)
+            if e.code == 400 and "thinkingConfig" in json.dumps(body.get("generationConfig") or {}):
+                body["generationConfig"].pop("thinkingConfig", None)
+                print("once thinkingConfig rejected, retrying without", flush=True)
+                continue
         except Exception as e:
             print("once", model, type(e).__name__, flush=True)
     return None
@@ -918,6 +923,9 @@ def answer_from_pages(q, hits, want_date=True, deadline=None):
             continue
         if "مفيش رقم" in ans:
             print("page no number", link[:60], flush=True)
+            continue
+        if len(ans.strip()) < 12:
+            print("page answer too short", len(ans.strip()), flush=True)
             continue
         return ans.strip(), [(title or ptitle or link, link)]
     return "", []
@@ -1142,6 +1150,9 @@ def answer_from_snippets(q, hits, deadline=None):
     m = re.search(r"#\s*(\d)\s*$", ans.strip())
     if not m or not (1 <= int(m.group(1)) <= len(hits)):
         print("snippets no source index", flush=True)
+        return "", []
+    if len(re.sub(r"\s*#\s*\d\s*$", "", ans.strip())) < 12:
+        print("snippets too short", len(ans), flush=True)
         return "", []
     h = hits[int(m.group(1)) - 1]
     ans = re.sub(r"\s*#\s*\d\s*$", "", ans.strip()).strip()
@@ -5054,5 +5065,6 @@ if __name__ == "__main__":
     threading.Thread(target=rem_loop, daemon=True).start()
     threading.Thread(target=daily_loop, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), H).serve_forever()
+
 
 
