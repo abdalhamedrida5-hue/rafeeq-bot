@@ -41,7 +41,42 @@ PW_AUTH = (os.environ.get("ENABLE_PASSWORD_AUTH", "0").strip() in ("1", "true", 
 PLAN_AR = {"free": "مجاني", "monthly": "شهري", "yearly": "سنوي"}
 PLAN_PRICE = {"monthly": 249, "yearly": 2490}
 PLAN_DAYS = {"monthly": 30, "yearly": 365}
-PLAN_LIMIT = {"free": {"chat": 10, "tools": 1}, "monthly": {"chat": 200, "tools": 100}, "yearly": {"chat": 200, "tools": 100}}
+PLAN_LIMIT = {"free": {"chat": 10, "tools": 1, "images": 3},
+              "monthly": {"chat": 200, "tools": 100, "images": 20},
+              "yearly": {"chat": 200, "tools": 100, "images": 20}}
+_PL = {"v": None, "at": 0.0}
+
+
+def plan_limits():
+    """حدود الباقات: من app_settings لو المالك عدّلها، وإلا القيم الافتراضية في الكود."""
+    now = time.time()
+    if _PL["v"] is not None and (now - _PL["at"]) < 60:
+        return _PL["v"]
+    out = {k: dict(v) for k, v in PLAN_LIMIT.items()}
+    try:
+        raw = setting_get("plan_limits")
+        if raw:
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                for plan, vals in data.items():
+                    if plan in out and isinstance(vals, dict):
+                        for k in ("chat", "tools", "images"):
+                            if k in vals:
+                                try:
+                                    out[plan][k] = max(0, int(vals[k]))
+                                except Exception:
+                                    pass
+    except Exception as e:
+        print("plan_limits read error", type(e).__name__, str(e)[:80], flush=True)
+    _PL["v"] = out
+    _PL["at"] = now
+    return out
+
+
+def plan_save_limits(data):
+    setting_set("plan_limits", json.dumps(data, ensure_ascii=False))
+    _PL["v"] = None
+    _PL["at"] = 0.0
 
 # ===== التجربة المجانية =====
 # مدة التجربة كلها في متغير واحد (بالأيام). تقدر تغيّرها من بيئة السيرفر من غير أي تعديل في الكود.
@@ -254,6 +289,40 @@ def _key_card(which, title, hint, placeholder, key, probe=None, updated=""):
         '</div>')
 
 
+def _limits_card():
+    pl = plan_limits()
+    rows = ""
+    for plan, label in (("free", "مجاني"), ("monthly", "شهري"), ("yearly", "سنوي")):
+        v = pl.get(plan, {})
+        rows += ('<tr><td>' + label + '</td>'
+                 '<td><input name="' + plan + '_chat" type="number" min="0" max="100000" value="'
+                 + str(v.get("chat", 0)) + '" style="width:90px"></td>'
+                 '<td><input name="' + plan + '_tools" type="number" min="0" max="100000" value="'
+                 + str(v.get("tools", 0)) + '" style="width:90px"></td>'
+                 '<td><input name="' + plan + '_images" type="number" min="0" max="100000" value="'
+                 + str(v.get("images", 0)) + '" style="width:90px"></td></tr>')
+    return ("""
+<div class="card">
+  <h2>حدود الباقات</h2>
+  <p class="muted">الأرقام دي بتتطبق على طول من غير deploy. صفر معناها ممنوع.</p>
+  <form method="POST" action="/app/settings">
+    <input type="hidden" name="_csrf" value="__CSRF__">
+    <input type="hidden" name="which" value="limits">
+    <table style="width:100%">
+      <tr><th>الباقة</th><th>رسايل/يوم</th><th>ملفات/يوم</th><th>صور/يوم</th></tr>
+      """ + rows + """
+    </table>
+    <button class="btn blue" name="action" value="save" style="margin-top:12px;width:100%;padding:14px">احفظ الحدود</button>
+  </form>
+</div>
+<div class="card" style="border-color:#30363d">
+  <h2>الدفع (EasyKash)</h2>
+  <p class="muted">الدفع نفسه لسه مش متوصل. لما EasyKash يشتغل، هنا هيبقى مكان ربط الحساب ومتابعة المدفوعات.</p>
+  <p><span class="badge warn">قيد التجهيز</span></p>
+</div>
+""")
+
+
 def settings_page(u, msg="", err="", tok=None, probe=None, probe_which="tavily", updated=""):
     key = setting_get("tavily_key")
     notice = ""
@@ -282,6 +351,7 @@ def settings_page(u, msg="", err="", tok=None, probe=None, probe_which="tavily",
             + _key_card("serper", "مفتاح Serper",
                         "الصق مفتاح Serper هنا. بيشتغل تلقائي لو Tavily وقف أو خلص رصيده.",
                         "serper-...", skey, probe if probe_which == "serper" else None, updated)
+            + _limits_card()
             + """
 <div class="card">
   <p class="muted">المفاتيح مش بتظهر كاملة لأي حد — لا في الصفحة ولا في الردود ولا في اللوجز. اللي بيظهر آخر 4 حروف بس.
@@ -814,7 +884,8 @@ def terms_page(user=None):
 
 
 def tools_card(user, tok):
-    lim = PLAN_LIMIT.get(user["plan"], PLAN_LIMIT["free"])["tools"]
+    _pl = plan_limits()
+    lim = _pl.get(user["plan"], _pl["free"])["tools"]
     used = _tools_today(user["id"])
     note = ("<p class=\"muted\">ملفات النهارده: " + str(used) + " من " + str(lim) + " · باقي لك "
             + str(max(0, lim - used)) + " ملف" + ("" if user["plan"] != "free" else " (الخطة المجانية)") + "</p>")
@@ -1645,7 +1716,7 @@ setState('idle', 'اضغط الزرار واتكلم');
 
 def dash(user, msg="", err="", tok=None):
     today = usage_today(user["id"])
-    lim = PLAN_LIMIT.get(user["plan"], PLAN_LIMIT["free"])
+    lim = plan_limits().get(user["plan"], plan_limits()["free"])
     exp = user["exp"].strftime("%Y-%m-%d") if user["exp"] else "بدون تاريخ انتهاء"
     plan_ar = PLAN_AR.get(user["plan"], user["plan"])
     notice = ""
@@ -2689,7 +2760,8 @@ def voice_gate(u, text):
     if not owner_only(u) and _code_request(text):
         audit_denied(u["email"], "chat_code_request", text[:80])
         return {"reply": "الحاجة دي لصاحب النشاط بس."}
-    lim = PLAN_LIMIT.get(u["plan"], PLAN_LIMIT["free"])["chat"]
+    _pl = plan_limits()
+    lim = _pl.get(u["plan"], _pl["free"])["chat"]
     if not unlimited(u) and usage_today(u["id"]) >= lim:
         return {"reply": limit_message(lim)}
     return None
@@ -3107,9 +3179,11 @@ def image_reply(u, text):
     """رد الصورة: يولّدها ويرجّع لينك تحميل، أو سبب واضح لو مش متاحة."""
     if not want_picture(text):
         return None
+    _pl = plan_limits()
+    per_day = int(_pl.get(u["plan"], _pl["free"]).get("images", IMG_DAILY))
     used = image_used_today(u["id"])
-    if used >= IMG_DAILY:
-        return "وصلت حد الصور النهارده (" + str(IMG_DAILY) + " صورة). جرّب تاني بكرة."
+    if used >= per_day:
+        return "وصلت حد الصور النهارده (" + str(per_day) + " صورة). جرّب تاني بكرة."
     b64, mime, err = gen_image(text)
     if not b64:
         print("image gen failed |", err[:200], flush=True)
@@ -3422,7 +3496,8 @@ def chat_answer(u, text, mode="text"):
     if not owner_only(u) and _code_request(text):
         audit_denied(u["email"], "chat_code_request", text[:80])
         return {"reply": "الحاجة دي لصاحب النشاط بس."}
-    lim = PLAN_LIMIT.get(u["plan"], PLAN_LIMIT["free"])["chat"]
+    _pl = plan_limits()
+    lim = _pl.get(u["plan"], _pl["free"])["chat"]
     used = usage_today(u["id"])
     if not unlimited(u) and used >= lim:
         return {"reply": limit_message(lim)}
@@ -3816,7 +3891,8 @@ def _handle(h, method, path, raw):
             _respond(h, 200, dash(u, err=trial_message(), tok=tok_now),
                      set_cookies=[_cookie(CSRF, tok_now, 86400, http_only=False)])
             return True
-        lim = PLAN_LIMIT.get(u["plan"], PLAN_LIMIT["free"])["tools"]
+        _pl = plan_limits()
+        lim = _pl.get(u["plan"], _pl["free"])["tools"]
         if _tools_today(u["id"]) >= lim:
             _respond(h, 200, dash(u, err="وصلت حد الملفات النهارده (" + str(lim) + "). بكرة يرجع، أو فعّل كود اشتراك.", tok=tok_now),
                      set_cookies=[_cookie(CSRF, tok_now, 86400, http_only=False)])
@@ -3890,6 +3966,20 @@ def _handle(h, method, path, raw):
             return True
         act = (form.get("action") or js.get("action") or "save").strip()
         which = (form.get("which") or js.get("which") or "tavily").strip()
+        if which == "limits":
+            data = {}
+            for plan in ("free", "monthly", "yearly"):
+                vals = {}
+                for k in ("chat", "tools", "images"):
+                    try:
+                        vals[k] = max(0, min(100000, int((form.get(plan + "_" + k) or "0").strip() or 0)))
+                    except Exception:
+                        vals[k] = 0
+                data[plan] = vals
+            plan_save_limits(data)
+            audit(u["email"], "settings_limits", "plan_limits", data)
+            _respond(h, 200, settings_page(u, msg="حدود الباقات اتحفظت وبتتطبق من دلوقتي.", tok=t))
+            return True
         if which not in ("tavily", "serper"):
             which = "tavily"
         skey = which + "_key"
@@ -4199,6 +4289,7 @@ def _handle(h, method, path, raw):
         return True
 
     return False
+
 
 
 
