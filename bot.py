@@ -726,6 +726,10 @@ SAFE_OPENER = urllib.request.build_opener(_SafeRedirect)
 
 
 def http_get(url, timeout=25, limit=600000):
+    try:
+        url = urllib.parse.quote(url, safe=":/?#[]@!$&'()*+,;=%~")
+    except Exception:
+        pass
     if not url_is_public(url):
         print("fetch blocked url", str(url)[:90], flush=True)
         raise ValueError("blocked-url")
