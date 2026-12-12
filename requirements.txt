@@ -6,3 +6,4 @@ arabic-reshaper==3.1.0
 python-bidi==0.6.12
 pg8000>=1.31,<2
 pypdf>=5,<7
+cryptography>=42,<52
