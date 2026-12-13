@@ -33,6 +33,8 @@ except Exception:
     guard = None
 PUBLIC = (os.environ.get("PUBLIC_URL") or "https://rafeeq-bot.onrender.com").rstrip("/")
 COOKIE = "rfq_sess"
+# توكن إثبات ملكية الموقع لـ Black Wall — ملف ثابت بيتقرا من غير تسجيل دخول.
+BLACKWALL_VERIFY = "bwv_as-Fvud1yUmHiFjG5xupoeUoFzGHOsZW"
 CSRF = "rfq_csrf"
 SESSION_DAYS = 30
 APP_NAME = "رفيق"
@@ -4070,6 +4072,11 @@ def _handle(h, method, path, raw):
 
     if path == "/favicon.ico":
         _respond(h, 204, b"")
+        return True
+
+    if method == "GET" and path == "/.well-known/blackwall-verify.txt":
+        _respond(h, 200, BLACKWALL_VERIFY + "\n", "text/plain; charset=utf-8",
+                 headers={"Cache-Control": "no-store"})
         return True
 
     if method == "GET" and path == "/":
