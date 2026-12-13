@@ -2300,6 +2300,30 @@ def mem_save(uid, facts):
     return n
 
 
+_MEM_SAY = re.compile(r"^\s*(?:يا\s*رفيق[،,]?\s*)?(?:افتكر|افتكرلى|افتكرلي|احفظ|احفظلى|احفظلي|خليك\s*فاكر|خلى\s*فاكر|متنساش|ماتنساش|سجل|سجّل)\b", re.I)
+
+
+def mem_explicit(u, text):
+    """حفظ صريح بس: العميل يقول «افتكر إن…» أو «احفظ إن…». مفيش استخراج تلقائى."""
+    m = _MEM_SAY.match(text or "")
+    if not m:
+        return ""
+    fact = (text[m.end():] or "").strip(" :،-—.")
+    fact = re.sub(r"^(إن|ان|أن)\s+", "", fact).strip()
+    if len(fact) < 3:
+        return "قولى الحاجة اللى عايزنى أفتكرها بعد «افتكر إن»."
+    fact = fact[:200]
+    try:
+        ensure_mem()
+        q("INSERT INTO user_memory (user_id,k,v,src) VALUES (%s,%s,%s,'said') "
+          "ON CONFLICT (user_id,k) DO UPDATE SET v=EXCLUDED.v, updated_at=now()", (u["id"], fact[:60], fact))
+    except Exception as e:
+        print("mem explicit error", type(e).__name__, str(e)[:100], flush=True)
+        return "مش قادر أحفظ دلوقتى، جرب تانى بعد لحظة."
+    log_event(u["id"], "mem_save", fact[:100])
+    return "تمام، حفظت: " + fact + "\nهتلاقيها فى صفحة «اللى فاكره»."
+
+
 def mem_learn(uid, text, reply):
     """بعد كل تبادل: استخرج الحقائق الثابتة عن العميل واحفظها (في الخلفية)."""
     if not text or not reply:
@@ -2903,6 +2927,17 @@ def voice_stream(h, u, js, gender):
         _nd(h, {"t": "reply", "reply": gate.get("reply", "")})
         _nd(h, {"t": "done", "ms": {"stt": stt_ms}})
         return True
+    _mem = mem_explicit(u, text)
+    if _mem:
+        try:
+            q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'user',%s)", (u["id"], text))
+            q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'assistant',%s)", (u["id"], _mem))
+        except Exception:
+            pass
+        log_event(u["id"], "chat", text[:120])
+        _nd(h, {"t": "reply", "reply": _mem})
+        _nd(h, {"t": "done", "reply": _mem, "ms": {"stt": stt_ms}})
+        return True
 
     pool = _cf.ThreadPoolExecutor(max_workers=3)
     text_q = _queue.Queue()
@@ -3492,6 +3527,17 @@ def chat_text_stream(h, u, text):
         _nd(h, {"t": "reply", "reply": gate.get("reply", "")})
         _nd(h, {"t": "done", "ms": int((time.time() - t0) * 1000)})
         return True
+    _mem = mem_explicit(u, text)
+    if _mem:
+        try:
+            q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'user',%s)", (u["id"], text))
+            q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'assistant',%s)", (u["id"], _mem))
+        except Exception:
+            pass
+        log_event(u["id"], "chat", text[:120])
+        _nd(h, {"t": "reply", "reply": _mem})
+        _nd(h, {"t": "done", "reply": _mem, "ms": int((time.time() - t0) * 1000)})
+        return True
     said = []
     try:
         dr = None
@@ -3880,6 +3926,15 @@ def chat_answer(u, text, mode="text"):
         return {"reply": _hg}
     if _send_intent(text):
         return {"reply": "تمام. افتح صفحة الإرسال: /app/send. اكتب المستلم والنص بنفسك، وهتشوف معاينة وتأكد قبل ما أي حاجة تتبعت. الإيميل بيتبعت من إيميلك انت، والواتساب برابط انت اللي بتدوسه."}
+    _mem = mem_explicit(u, text)
+    if _mem:
+        try:
+            q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'user',%s)", (u["id"], text))
+            q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'assistant',%s)", (u["id"], _mem))
+        except Exception:
+            pass
+        log_event(u["id"], "chat", text[:120])
+        return {"reply": _mem}
     _pl = plan_limits()
     lim = _pl.get(u["plan"], _pl["free"])["chat"]
     used = usage_today(u["id"])
