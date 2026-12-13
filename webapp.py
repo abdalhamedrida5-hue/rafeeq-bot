@@ -2328,6 +2328,24 @@ def mem_learn(uid, text, reply):
     mem_save(uid, facts)
 
 
+def chat_hist(uid, limit=14):
+    """آخر رسايل المحادثة الحالية بس: عشان «كمل» يبقى له معنى، ومن غير أي سياق من برّه المحادثة."""
+    try:
+        rows = q("SELECT role, body FROM chat_messages WHERE user_id=%s ORDER BY id DESC LIMIT %s", (uid, limit)) or []
+    except Exception:
+        return []
+    out = []
+    for r in reversed(list(rows)):
+        body = str(r[1] or "").strip()
+        if not body:
+            continue
+        out.append({"role": "model" if str(r[0]) == "assistant" else "user",
+                    "parts": [{"text": body[:1500]}]})
+    while out and out[0]["role"] == "model":
+        out.pop(0)
+    return out
+
+
 def chat_system_kb(u, mode, text):
     """نفس سياق المحادثة + مرجع العقل المتخصص لو السؤال في تخصص من التخصصات."""
     base = chat_system(u, mode)
@@ -2342,8 +2360,7 @@ def chat_system(u, mode="text"):
     """سياق المحادثة حسب هوية المتحدث ونوع الرسالة (نص/صوت)."""
     base = OWNER_SYSTEM if owner_only(u) else CUSTOMER_SYSTEM
     return (base + "\n" + EGYPTIAN_STYLE + "\n" + REPLY_RULES
-            + (("\n" + VOICE_STYLE) if mode == "voice" else "")
-            + mem_block(u["id"]))
+            + (("\n" + VOICE_STYLE) if mode == "voice" else ""))
 
 # ===== الصوت: فهم الرسائل الصوتية + الرد بصوت مصري =====
 # نفس الأصوات المصرية المستخدمة في بوت تليجرام: سلمى (ست) وشاكر (راجل).
@@ -2697,44 +2714,80 @@ def speak_with_fallback(text, gender):
     return b"", "", "", gender, tries
 
 
-def ask_stream(system, prompt, temperature=0.4, max_tokens=700):
-    """رد الموديل وهو بيتكتب (SSE) — عشان أول جملة تتكلم قبل ما الرد كله يخلص."""
+def ask_stream(system, prompt, temperature=0.4, max_tokens=700, history=None):
+    """رد الموديل وهو بيتكتب (SSE): سياق المحادثة الحالية بس، ومن غير تفكير ياكل التوكنز."""
     import bot as _b
-    body = {"system_instruction": {"parts": [{"text": system}]},
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens}}
+    hist = [h for h in (history or []) if ((h.get("parts") or [{}])[0].get("text") or "").strip()]
     order = _b.model_order(3) if hasattr(_b, "model_order") else list(_b.MODELS)[:3]
     for model in order:
         url = ("https://generativelanguage.googleapis.com/v1beta/models/" + model
                + ":streamGenerateContent?alt=sse&key=" + _b.GEMINI_KEY)
-        req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
+        contents = list(hist) + [{"role": "user", "parts": [{"text": prompt}]}]
         got = False
-        try:
-            with urllib.request.urlopen(req, timeout=10) as r:
-                for line in r:
-                    line = line.decode("utf-8", "replace").strip()
-                    if not line.startswith("data:"):
-                        continue
-                    pay = line[5:].strip()
-                    if not pay or pay == "[DONE]":
-                        continue
-                    try:
-                        d = json.loads(pay)
-                    except Exception:
-                        continue
-                    cand = (d.get("candidates") or [{}])[0]
-                    for part in (cand.get("content") or {}).get("parts") or []:
-                        t = part.get("text") or ""
-                        if t:
-                            got = True
-                            yield t
-            if got:
-                _b.GOOD["m"] = model
-                return
-            print("stream empty", model, flush=True)
-        except Exception as e:
-            print("stream fail", model, type(e).__name__, str(e)[:120], flush=True)
-
+        finish = ""
+        out_all = []
+        no_think = True
+        mt = max_tokens
+        for _round in range(3):
+            gen = {"temperature": temperature, "maxOutputTokens": mt}
+            if no_think:
+                gen["thinkingConfig"] = {"thinkingBudget": 0}
+            body = {"system_instruction": {"parts": [{"text": system}]},
+                    "contents": contents, "generationConfig": gen}
+            req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
+            finish = ""
+            try:
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    for line in r:
+                        line = line.decode("utf-8", "replace").strip()
+                        if not line.startswith("data:"):
+                            continue
+                        pay = line[5:].strip()
+                        if not pay or pay == "[DONE]":
+                            continue
+                        try:
+                            d = json.loads(pay)
+                        except Exception:
+                            continue
+                        cand = (d.get("candidates") or [{}])[0]
+                        fr = cand.get("finishReason") or ""
+                        if fr:
+                            finish = fr
+                        for part in (cand.get("content") or {}).get("parts") or []:
+                            t = part.get("text") or ""
+                            if t:
+                                got = True
+                                out_all.append(t)
+                                yield t
+            except urllib.error.HTTPError as e:
+                _msg = ""
+                try:
+                    _msg = str(json.loads(e.read()).get("error", {}).get("message", ""))[:160]
+                except Exception:
+                    _msg = ""
+                print("stream fail", model, "HTTP", e.code, _msg.replace(_b.GEMINI_KEY, "***"), flush=True)
+                if e.code == 400 and no_think:
+                    no_think = False
+                    continue
+                break
+            except Exception as e:
+                print("stream fail", model, type(e).__name__, str(e)[:120], flush=True)
+                break
+            if finish == "MAX_TOKENS":
+                print("stream cut", model, "MAX_TOKENS", len("".join(out_all)), flush=True)
+                if _round < 2 and out_all:
+                    contents = contents + [
+                        {"role": "model", "parts": [{"text": "".join(out_all)[-4000:]}]},
+                        {"role": "user", "parts": [{"text": "كمّل من آخر كلمة بالظبط. متكررش حاجة، ومتبدأش بمقدمة."}]}]
+                    mt = 1600
+                    continue
+            break
+        if got:
+            _b.GOOD["m"] = model
+            if finish == "MAX_TOKENS":
+                yield "\n\n(الرد طال عن حدّي، قولي «كمّل» وأنا أكمل من هنا.)"
+            return
+        print("stream empty", model, flush=True)
 
 _SAY_END = ".!?؟…\n"
 
@@ -2865,7 +2918,7 @@ def voice_stream(h, u, js, gender):
             elif _needs_web(text):
                 text_q.put("ملقيتش مصدر موثوق دلوقتي للسعر ده. جرب كمان شوية.")
             else:
-                for delta in ask_stream(chat_system_kb(u, "voice", text), text, 0.4, 700):
+                for delta in ask_stream(chat_system_kb(u, "voice", text), text, 0.4, 700, chat_hist(u["id"])):
                     text_q.put(delta)
                 if _needs_web(text):
                     text_q.put(" مفيش مصدر مؤكد دلوقتي.")
@@ -2936,10 +2989,6 @@ def voice_stream(h, u, js, gender):
                 pass
             log_event(uid, "chat", t[:120])
         threading.Thread(target=_persist_v, daemon=True).start()
-        try:
-            threading.Thread(target=mem_learn, args=(u["id"], text, reply), daemon=True).start()
-        except Exception:
-            pass
     if not sent_any:
         _nd(h, {"t": "error", "voice_error": "الصوت مش راضي يشتغل دلوقتي. جرب تاني بعد لحظة، أو اكتب سؤالك."})
         print("voice stream all tts failed", failed, flush=True)
@@ -3467,7 +3516,7 @@ def chat_text_stream(h, u, text):
         if not said:
             held = ""
             opened = False
-            for delta in ask_stream(chat_system_kb(u, "text", text), text, 0.4, 700):
+            for delta in ask_stream(chat_system_kb(u, "text", text), text, 0.4, 700, chat_hist(u["id"])):
                 if not delta:
                     continue
                 said.append(delta)
@@ -3496,10 +3545,6 @@ def chat_text_stream(h, u, text):
                 pass
             log_event(uid, "chat", t[:120])
         threading.Thread(target=_persist, daemon=True).start()
-        try:
-            threading.Thread(target=mem_learn, args=(u["id"], text, reply), daemon=True).start()
-        except Exception:
-            pass
     _nd(h, {"t": "done", "reply": reply, "ms": int((time.time() - t0) * 1000)})
     return True
 
@@ -3850,7 +3895,12 @@ def chat_answer(u, text, mode="text"):
             reply = ("ملقيتش مصدر موثوق دلوقتي للسعر ده، ومش هقولك رقم من الذاكرة. جرب تسألني كمان شوية أو قولي اسم الموقع اللي تثق فيه."
                      if mode != "voice" else "ملقيتش مصدر موثوق دلوقتي للسعر ده. جرب كمان شوية.")
         elif not reply and _ASK:
-            reply = clean_reply(_ASK(chat_system_kb(u, mode, text), text, 0.4, 700) or "")
+            _h = chat_hist(u["id"], 8)
+            _pre = ""
+            if _h:
+                _lines = [("العميل: " if _m["role"] == "user" else "رفيق: ") + _m["parts"][0]["text"][:400] for _m in _h]
+                _pre = "المحادثة الحالية من الأقدم للأحدث:\n" + "\n".join(_lines) + "\n\nرسالة العميل دلوقتي: "
+            reply = clean_reply(_ASK(chat_system_kb(u, mode, text), _pre + text, 0.4, 700) or "")
         elif not reply:
             reply = "المحرك مش متاح دلوقتي. جرب بعد شوية."
     except Exception as e:
