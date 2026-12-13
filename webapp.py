@@ -2380,11 +2380,33 @@ def chat_system_kb(u, mode, text):
         return base
 
 
+def mem_said(uid, limit=10):
+    """الحاجات اللى العميل قالها بنفسه («افتكر إن…») بس — بحد أقصى 10 والأقدم بيتشال."""
+    if not ensure_mem():
+        return []
+    try:
+        rows = q("SELECT v FROM user_memory WHERE user_id=%s AND src='said' ORDER BY updated_at DESC LIMIT %s",
+                 (uid, limit)) or []
+    except Exception:
+        return []
+    return [str(r[0] or "").strip()[:200] for r in rows if str(r[0] or "").strip()]
+
+
+def mem_block_said(uid):
+    """بلوك صغير فى الـsystem prompt: حاجات العميل اللى طلب حفظها بنفسه، مفيش غيرها."""
+    facts = mem_said(uid)
+    if not facts:
+        return ""
+    return ("\n\n## حاجات العميل طلب منك إنك تفتكرها (كلامه هو، استخدمها لو ليها علاقة بالسؤال)\n"
+            + "\n".join("- " + f for f in facts))
+
+
 def chat_system(u, mode="text"):
     """سياق المحادثة حسب هوية المتحدث ونوع الرسالة (نص/صوت)."""
     base = OWNER_SYSTEM if owner_only(u) else CUSTOMER_SYSTEM
     return (base + "\n" + EGYPTIAN_STYLE + "\n" + REPLY_RULES
-            + (("\n" + VOICE_STYLE) if mode == "voice" else ""))
+            + (("\n" + VOICE_STYLE) if mode == "voice" else "")
+            + mem_block_said(u["id"]))
 
 # ===== الصوت: فهم الرسائل الصوتية + الرد بصوت مصري =====
 # نفس الأصوات المصرية المستخدمة في بوت تليجرام: سلمى (ست) وشاكر (راجل).
