@@ -2760,6 +2760,9 @@ def speak_with_fallback(text, gender):
     return b"", "", "", gender, tries
 
 
+STREAM_READ_TIMEOUT = 8
+
+
 def ask_stream(system, prompt, temperature=0.4, max_tokens=700, history=None):
     """رد الموديل وهو بيتكتب (SSE): سياق المحادثة الحالية بس، ومن غير تفكير ياكل التوكنز."""
     import bot as _b
@@ -2771,6 +2774,7 @@ def ask_stream(system, prompt, temperature=0.4, max_tokens=700, history=None):
         contents = list(hist) + [{"role": "user", "parts": [{"text": prompt}]}]
         got = False
         finish = ""
+        broke = False
         out_all = []
         no_think = True
         mt = max_tokens
@@ -2783,7 +2787,7 @@ def ask_stream(system, prompt, temperature=0.4, max_tokens=700, history=None):
             req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
             finish = ""
             try:
-                with urllib.request.urlopen(req, timeout=20) as r:
+                with urllib.request.urlopen(req, timeout=STREAM_READ_TIMEOUT) as r:
                     for line in r:
                         line = line.decode("utf-8", "replace").strip()
                         if not line.startswith("data:"):
@@ -2818,6 +2822,13 @@ def ask_stream(system, prompt, temperature=0.4, max_tokens=700, history=None):
                 break
             except Exception as e:
                 print("stream fail", model, type(e).__name__, str(e)[:120], flush=True)
+                if isinstance(e, TimeoutError) or "timed out" in str(e).lower():
+                    try:
+                        _b.mark_bad(model)
+                        print("model cooldown", model, STREAM_READ_TIMEOUT, flush=True)
+                    except Exception:
+                        pass
+                broke = True
                 break
             if finish == "MAX_TOKENS":
                 print("stream cut", model, "MAX_TOKENS", len("".join(out_all)), flush=True)
@@ -2832,6 +2843,8 @@ def ask_stream(system, prompt, temperature=0.4, max_tokens=700, history=None):
             _b.GOOD["m"] = model
             if finish == "MAX_TOKENS":
                 yield "\n\n(الرد طال عن حدّي، قولي «كمّل» وأنا أكمل من هنا.)"
+            elif broke:
+                yield "\n\n(الرد اتقطع قبل آخره، قولي «كمّل» وأنا أكمل من هنا.)"
             return
         print("stream empty", model, flush=True)
 

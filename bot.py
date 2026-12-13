@@ -603,13 +603,28 @@ def with_kb(system, text):
 
 
 
+BAD = {}          # موديل -> الوقت اللى يرجع بعده للترتيب
+BAD_SECONDS = 600
+
+
+def mark_bad(model, seconds=BAD_SECONDS):
+    """موديل اتعلق (timeout): شيله من الترتيب مؤقتاً بدل ما ياخد مهلة كاملة فى كل طلب."""
+    m = str(model or "").strip()
+    if m:
+        BAD[m] = time.time() + max(30, int(seconds or BAD_SECONDS))
+
+
 def model_order(limit=None):
     """ترتيب الموديلات للرد النهائي: القوي الأول، والـlite آخر حل بس —
-    الـlite بيهلوس وبيهزر (حادثة 22:50) فمش يبقى أول اختيار."""
+    واللى اتعلق مؤخراً بيتشال من الترتيب لحد ما يخف."""
     good = GOOD.get("m") if GOOD.get("m") else None
-    strong = [m for m in MODELS if "lite" not in m]
-    light = [m for m in MODELS if "lite" in m]
-    seq = ([good] if good else []) + [m for m in strong if m != good] + [m for m in light if m != good]
+    now = time.time()
+    ok = lambda m: BAD.get(m, 0) <= now
+    strong = [m for m in MODELS if "lite" not in m and ok(m)]
+    light = [m for m in MODELS if "lite" in m and ok(m)]
+    seq = ([good] if good and ok(good) else []) + [m for m in strong if m != good] + [m for m in light if m != good]
+    if not seq:
+        seq = list(MODELS)
     return seq[:limit] if limit else seq
 
 
