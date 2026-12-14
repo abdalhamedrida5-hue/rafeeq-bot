@@ -2217,6 +2217,9 @@ def _needs_web(text):
     return any(v in t for v in _FACT_VERBS) and any(k in t for k in _FACT_THINGS) and q
 
 
+_PREDICT = re.compile(r"(هيكسب|هتكسب|هيفوز|هتفوز|توقع|توقعات|مين الأقوى|مين الاقوى|مين هياخد|هيتأهل|هتتأهل)")
+
+
 def _web_answer(text, voice=False):
     """إجابة من النت بمصدرها: أول سطرين/تلاتة بس، والمصدر في سطر واحد — عشان تتقال بسرعة."""
     import bot as _b
@@ -2243,9 +2246,13 @@ def _web_answer(text, voice=False):
     out = "\n".join(keep).strip()
     if len(out) > (420 if voice else 800):
         out = out[:420 if voice else 800].rsplit(" ", 1)[0].rstrip(" ،,.") + "."
+    if _PREDICT.search(text or ""):
+        out = ("محدش يعرف النتيجة قبل الماتش. اللي بيتقال ده رأي أو توقع شخص مش حقيقة مؤكدة:\n" + out)
     if srcs:
         t, u = srcs[0]
         out += ("\nالمصدر: " + (t or u)) if voice else ("\nالمصدر: " + (t or u) + " — " + u)
+        if not re.search(r"(20\d\d|بتاريخ|\d{1,2}/\d{1,2})", out.split("\nالمصدر:")[0]):
+            out += "\nتاريخ المصدر: مش مذكور"
     else:
         day = time.strftime("%d/%m/%Y")
         out += ("\nمفيش مصدر مؤكد للسعر ده، الرقم من بحث جوجل بتاريخ " + day) if voice else \
