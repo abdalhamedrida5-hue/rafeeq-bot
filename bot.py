@@ -841,21 +841,25 @@ def ask_once(system, prompt, temperature=0.4, max_tokens=900, budget=0, fast=Fal
             print("once budget hit", flush=True)
             break
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
-        try:
-            d = call(url, body, timeout=(max(2, int(_end - time.time())) if _end else 10))
-            _parts = (d["candidates"][0].get("content") or {}).get("parts") or []
-            reply = "".join((_p.get("text") or "") for _p in _parts).strip()
-            if len(reply) > 1:
-                return reply
-            print("once", model, "empty", flush=True)
-        except urllib.error.HTTPError as e:
-            print("once", model, "HTTP", e.code, flush=True)
-            if e.code == 400 and "thinkingConfig" in json.dumps(body.get("generationConfig") or {}):
-                body["generationConfig"].pop("thinkingConfig", None)
-                print("once thinkingConfig rejected, retrying without", flush=True)
-                continue
-        except Exception as e:
-            print("once", model, type(e).__name__, flush=True)
+        for _try in (0, 1):
+            try:
+                d = call(url, body, timeout=(max(2, int(_end - time.time())) if _end else 10))
+                _parts = (d["candidates"][0].get("content") or {}).get("parts") or []
+                reply = "".join((_p.get("text") or "") for _p in _parts).strip()
+                if len(reply) > 1:
+                    return reply
+                print("once", model, "empty", flush=True)
+                break
+            except urllib.error.HTTPError as e:
+                print("once", model, "HTTP", e.code, flush=True)
+                if e.code == 400 and _try == 0 and "thinkingConfig" in json.dumps(body.get("generationConfig") or {}):
+                    body["generationConfig"].pop("thinkingConfig", None)
+                    print("once thinkingConfig rejected, retrying same model without", flush=True)
+                    continue
+                break
+            except Exception as e:
+                print("once", model, type(e).__name__, flush=True)
+                break
     return None
 
 def ddg_search(q, limit=5):
