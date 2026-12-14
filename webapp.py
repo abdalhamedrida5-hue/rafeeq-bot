@@ -366,6 +366,32 @@ def settings_page(u, msg="", err="", tok=None, probe=None, probe_which="tavily",
     return page("إعدادات البحث", body, u).replace("__CSRF__", tok or csrf_token())
 
 
+def _warm_models():
+    """فى أول تشغيل: نجرب الموديلات القوية بنداء صغير، واللى مبيردش نعلّمه متعطل
+    عشان أول رسالة متدفعش مهلة كاملة على كل موديل ميت."""
+    try:
+        import bot as _b
+    except Exception:
+        return
+    for m in [x for x in getattr(_b, "MODELS", []) if "lite" not in x]:
+        try:
+            url = ("https://generativelanguage.googleapis.com/v1beta/models/" + m
+                   + ":generateContent?key=" + _b.GEMINI_KEY)
+            body = {"contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+                    "generationConfig": {"maxOutputTokens": 1}}
+            req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=6) as r:
+                r.read()
+            print("warm ok", m, flush=True)
+        except Exception as e:
+            _code = getattr(e, "code", 0) or 0
+            if isinstance(e, TimeoutError) or "timed out" in str(e).lower() or _code >= 500 or _code == 429:
+                _b.mark_bad(m)
+                print("warm bad", m, type(e).__name__, flush=True)
+            else:
+                print("warm skip", m, type(e).__name__, _code, flush=True)
+
+
 def init(ask_once=None, public_url=None):
     global _ASK, PUBLIC
     if ask_once:
@@ -374,6 +400,7 @@ def init(ask_once=None, public_url=None):
         PUBLIC = public_url.rstrip("/")
     threading.Thread(target=ensure_pw_schema, daemon=True).start()
     threading.Thread(target=ensure_settings, daemon=True).start()
+    threading.Thread(target=_warm_models, daemon=True).start()
 
 
 # ---------------------------------------------------------------- قاعدة البيانات
