@@ -2800,7 +2800,7 @@ def speak_with_fallback(text, gender):
     return b"", "", "", gender, tries
 
 
-STREAM_READ_TIMEOUT = 8
+STREAM_READ_TIMEOUT = 5
 
 
 def ask_stream(system, prompt, temperature=0.4, max_tokens=700, history=None):
