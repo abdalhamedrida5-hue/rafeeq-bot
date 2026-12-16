@@ -2280,6 +2280,12 @@ def _web_answer(text, voice=False):
         out += ("\nالمصدر: " + (t or u)) if voice else ("\nالمصدر: " + (t or u) + " — " + u)
         if not re.search(r"(20\d\d|بتاريخ|\d{1,2}/\d{1,2})", out.split("\nالمصدر:")[0]):
             out += "\nتاريخ المصدر: مش مذكور"
+        try:
+            _pn = _b.price_note(out)
+        except Exception:
+            _pn = ""
+        if _pn:
+            out += "\n" + _pn
     else:
         day = time.strftime("%d/%m/%Y")
         out += ("\nمفيش مصدر مؤكد للسعر ده، الرقم من بحث جوجل بتاريخ " + day) if voice else \
