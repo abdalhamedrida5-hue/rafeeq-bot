@@ -615,7 +615,7 @@ def with_kb(system, text):
 
 
 BAD = {}          # موديل -> الوقت اللى يرجع بعده للترتيب
-BAD_SECONDS = 600
+BAD_SECONDS = 3600
 
 
 def mark_bad(model, seconds=BAD_SECONDS):
@@ -859,6 +859,9 @@ def ask_once(system, prompt, temperature=0.4, max_tokens=900, budget=0, fast=Fal
                 break
             except Exception as e:
                 print("once", model, type(e).__name__, flush=True)
+                if isinstance(e, TimeoutError) or "timed out" in str(e).lower():
+                    mark_bad(model)
+                    print("once cooldown", model, flush=True)
                 break
     return None
 
