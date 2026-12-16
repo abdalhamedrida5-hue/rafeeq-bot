@@ -615,6 +615,7 @@ def with_kb(system, text):
 
 
 BAD = {}          # موديل -> الوقت اللى يرجع بعده للترتيب
+LAST_SNIPS = []    # مقتطفات آخر بحث — عشان مقارنة الأسعار بين المصادر
 BAD_SECONDS = 3600
 
 
@@ -819,6 +820,51 @@ def fetch_page(url):
             LINK_CACHE.pop(k, None)
     LINK_CACHE[url] = (now, title, text)
     return title, text
+
+_CUR = r"(?:جنيه|جنيها|جنيهًا|ج\.م|EGP|egp|ريال|درهم|دينار|دولار|\$|€)"
+
+
+def _prices(txt):
+    """أرقام أسعار من نص: رقم + عملة (أو ألف قبله). بيرجع قائمة أرقام."""
+    out = []
+    if not txt:
+        return out
+    for m in re.finditer(r"(\d[\d,\.]*)\s*(ألف|الف|k|K)?\s*" + _CUR, str(txt or "")):
+        raw = m.group(1).replace(",", "").replace("٫", "").strip(".")
+        if not raw:
+            continue
+        try:
+            v = float(raw)
+        except Exception:
+            continue
+        if m.group(2):
+            v *= 1000
+        elif len(raw.replace(".", "")) < 3:
+            continue
+        if v >= 500:
+            out.append(v)
+    return out
+
+
+def price_note(ans):
+    """لو مصدر تانى فى نفس البحث قال سعر مختلف بأكتر من 20%: سطر واحد بيوضح الفرق."""
+    p = _prices(ans)
+    if not p:
+        return ""
+    base = p[0]
+    if base <= 0:
+        return ""
+    for h in list(LAST_SNIPS)[:6]:
+        try:
+            title, snip = h[0], h[2]
+        except Exception:
+            continue
+        for q in _prices(str(title or "") + " " + str(snip or "")):
+            if abs(q - base) / base > 0.20:
+                return ("فيه مصدر تاني بيقول " + "{:,.0f}".format(q) +
+                        " — الأسعار بتختلف، أكد قبل ما تحجز")
+    return ""
+
 
 def extract_order():
     """ترتيب موديلات الاستخراج: السريع الأول — دوره ينسخ رقم من نص موجود،
@@ -1170,6 +1216,7 @@ def answer_from_snippets(q, hits, deadline=None):
     if deadline and time.time() > deadline:
         return "", []
     hits = [h for h in hits if not _is_social(h[1])][:5]
+    LAST_SNIPS[:] = hits
     if not hits:
         return "", []
     blocks = []
