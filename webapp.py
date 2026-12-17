@@ -3017,6 +3017,17 @@ def ask_stream(system, prompt, temperature=0.4, max_tokens=700, history=None):
     """رد الموديل وهو بيتكتب (SSE): سياق المحادثة الحالية بس، ومن غير تفكير ياكل التوكنز."""
     import bot as _b
     hist = [h for h in (history or []) if ((h.get("parts") or [{}])[0].get("text") or "").strip()]
+    # سلسلة المزوّدين: Groq الأول (لو المفتاح موجود) وبعده Gemini بكل موديلاته
+    if getattr(_b, "GROQ_KEY", ""):
+        _any = False
+        try:
+            for _t in _b.groq_stream(system, prompt, history=hist, temperature=temperature, max_tokens=max_tokens):
+                _any = True
+                yield _t
+            if _any:
+                return
+        except Exception as _e:
+            print("groq stream fail", type(_e).__name__, str(_e)[:120], flush=True)
     # كل الموديلات بالترتيب (الـlite آخر الترتيب): لو القوية ضربت 429 لازم ننزل للـlite بدل ما الرد يقع
     order = _b.model_order() if hasattr(_b, "model_order") else list(_b.MODELS)
     for model in order:
