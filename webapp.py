@@ -2413,6 +2413,8 @@ def _web_answer(text, voice=False):
         return ""
     reply, srcs = box["r"]
     if not reply:
+        if _b._is_price_q(text):
+            return "مفيش سعر حديث بمصدر موثوق للسؤال ده — مش هديك رقم من غير مصدر. اكتب الموديل والسعة بالظبط وجرب تاني."
         return ""
     reply = re.sub(r"\[([^\]]*)\]\([^\s)]*\)?", r"\1", reply)
     reply = re.sub(r"\(\s*\)", "", reply)
@@ -2449,6 +2451,8 @@ def _web_answer(text, voice=False):
         if _pn:
             out += "\n" + _pn
     else:
+        if _b._is_price_q(text):
+            return "مفيش سعر حديث بمصدر موثوق للسؤال ده — مش هديك رقم من غير مصدر. اكتب الموديل والسعة بالظبط وجرب تاني."
         day = time.strftime("%d/%m/%Y")
         out += ("\nمفيش مصدر مؤكد للسعر ده، الرقم من بحث جوجل بتاريخ " + day) if voice else \
                ("\nمفيش مصدر مؤكد — الرقم من بحث جوجل بتاريخ " + day + "، خده بحذر.")
