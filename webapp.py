@@ -2300,11 +2300,17 @@ _VOLATILE = re.compile(r"(ماتش|ماتشات|مباراة|مباراه|مبا
 _VOLATILE_Q = re.compile(r"(مين|امتى|إمتى|امته|ايه|إيه|كام|بكام|بكم|فين|هل|ولا|أخبار|اخبار|نتيجة|موعد|جدول|سعر|أسعار|اسعار|النهاردة|النهارده|بكرة|بكره)")
 
 
+_TRANSLATE_REQ = re.compile(r"(ترجم|ترجمه|ترجمي|ترجملى|ترجمهالى|translate|بالعربي|بالإنجليزي|بالانجليزي|"
+                            r"to arabic|to english|into arabic|into english|en arabe|en anglais)", re.I)
+
+
 def _needs_web(text):
     """السؤال بيتوقف على معلومة حالية؟ (سعر/مواصفات/توفر/خبر/ماتش/موعد) — يبقى البحث قبل الرد."""
     t = (text or "").strip().lower()
     if not t:
         return False
+    if _TRANSLATE_REQ.search(t):
+        return False          # طلب ترجمة: ترجمة مباشرة بس، من غير بحث ولا مصادر
     if _VOLATILE.search(t) and _VOLATILE_Q.search(t):
         return True
     if len(t.split()) > 25:
@@ -3715,11 +3721,14 @@ def drawing_reply(u, text):
 
 def clean_reply(text):
     """يشيل لقب النداء من أول الرد، وأي فقرة فيها تهكم/هزار/تعليق على شخص المستخدم."""
+    out = text or ""
     try:
         import textfmt
-        return textfmt.strip_banter(textfmt.strip_vocative(text))
+        out = textfmt.strip_banter(textfmt.strip_vocative(out))
     except Exception:
-        return text
+        pass
+    # التطويل (ـ) بيدخل فى الكلام المكتوب زى «لـيوم» وبيبوّظ الكلمة — بيتشال من كل الردود
+    return out.replace("\u0640", "")
 
 
 def chat_text_stream(h, u, text):
