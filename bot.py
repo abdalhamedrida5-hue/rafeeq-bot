@@ -580,16 +580,16 @@ def call(url, payload, timeout=60):
         print("TIMING model", _m.group(1) if _m else "?", round(time.time() - _t, 2), "ERR", type(e).__name__, flush=True)
         raise
 
-def _gen(url, body):
+def _gen(url, body, timeout=60):
     """نداء توليد مع تفضيل إيقاف التفكير؛ لو الموديل رفض الإعداد يرجع للعادي."""
     try:
-        return call(url, body)
+        return call(url, body, timeout)
     except urllib.error.HTTPError as e:
         if e.code == 400 and "thinkingConfig" in (body.get("generationConfig") or {}):
             b2 = json.loads(json.dumps(body))
             b2["generationConfig"].pop("thinkingConfig", None)
             print("gemini thinkingConfig rejected, retrying without", flush=True)
-            return call(url, b2)
+            return call(url, b2, timeout)
         raise
 
 
@@ -656,7 +656,7 @@ def ask_gemini(key, system, text):
         for model in (order if attempt == 0 else order[:2]):
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
             try:
-                data = _gen(url, body)
+                data = _gen(url, body, 15)
                 _fr = (data["candidates"][0].get("finishReason") or "")
                 if _fr and _fr != "STOP":
                     print("gemini finish", model, _fr, flush=True)
@@ -678,9 +678,12 @@ def ask_gemini(key, system, text):
                     msg = json.loads(e.read()).get("error", {}).get("message", "")[:200].replace(GEMINI_KEY, "***")
                 except Exception:
                     msg = ""
-                print("gemini", model, "HTTP", e.code, msg, flush=True)
+                    mark_bad(model)
             except Exception as e:
                 print("gemini", model, type(e).__name__, flush=True)
+                if isinstance(e, TimeoutError) or "timed out" in str(e).lower():
+                    mark_bad(model)
+                    print("gemini cooldown", model, flush=True)
         if reply is not None:
             break
         if attempt == 0:
@@ -3282,18 +3285,24 @@ except Exception as _e:
 
 try:
     import active
+except ModuleNotFoundError:
+    active = None          # موديول اختيارى مش موجود — الوظيفة بترجع رسالة واضحة للمالك
 except Exception as _e:
     active = None
     print("active module missing", type(_e).__name__, flush=True)
 
 try:
     import report
+except ModuleNotFoundError:
+    report = None          # موديول اختيارى مش موجود — الوظيفة بترجع رسالة واضحة للمالك
 except Exception as _e:
     report = None
     print("report module missing", type(_e).__name__, flush=True)
 
 try:
     import brains
+except ModuleNotFoundError:
+    brains = None          # موديول اختيارى مش موجود — الوظيفة بترجع رسالة واضحة للمالك
 except Exception as _e:
     brains = None
     print("brains module missing", type(_e).__name__, flush=True)
