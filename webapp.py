@@ -627,8 +627,14 @@ def current_user(h):
             r = q1("SELECT id,email,name,picture,is_admin,status,plan,plan_expires_at,session_ver,password_hash,created_at,kind FROM users WHERE id=%s", (uid,))
             break
         except Exception as e:
-            print("current_user db error", _try, type(e).__name__, str(e)[:100], flush=True)
-            time.sleep(0.3)
+            # لو عمود kind لسه مش متضاف (سباق مع ensure_pw_schema): نقرا من غيره بدل ما الصفحة تقع
+            try:
+                r = q1("SELECT id,email,name,picture,is_admin,status,plan,plan_expires_at,session_ver,password_hash,created_at FROM users WHERE id=%s", (uid,))
+                print("current_user without kind", type(e).__name__, flush=True)
+                break
+            except Exception as e2:
+                print("current_user db error", _try, type(e2).__name__, str(e2)[:100], flush=True)
+                time.sleep(0.3)
     else:
         return None
     if not r:
@@ -637,7 +643,7 @@ def current_user(h):
         return None
     u = {"id": r[0], "email": r[1], "name": r[2], "picture": r[3], "is_admin": bool(r[4]),
          "status": r[5], "plan": r[6], "exp": r[7], "has_pw": bool(r[9]), "created_at": r[10],
-         "kind": (r[11] or "business")}
+         "kind": ((r[11] if len(r) > 11 else "") or "business")}
     if u["status"] != "active":
         return None
     if u["plan"] in ("monthly", "yearly") and u["exp"] and u["exp"].timestamp() < time.time():
