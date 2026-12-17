@@ -75,6 +75,33 @@ def plan_limits():
     return out
 
 
+# الحساب الشخصي مجاني تمامًا: مفيش أيام ولا باقات، وليه حد استخدام يومي أعلى.
+PERSONAL_LIMITS = {"chat": 100, "tools": 5, "images": 10, "sends": 10}
+
+# قاعدة العمولة لأي طلب شراء من حساب شخصي (مش مفعّلة دلوقتي — أي شاشة شراء مستقبلية تستخدمها).
+COMMISSION_PCT = 5
+COMMISSION_MIN_EGP = 10
+
+
+def commission_egp(price):
+    """عمولة الشراء على الحساب الشخصي: 5% بحد أدنى 10 جنيه، ومتضاف على السعر."""
+    try:
+        p = float(price or 0)
+    except Exception:
+        p = 0.0
+    return max(COMMISSION_MIN_EGP, round(p * COMMISSION_PCT / 100.0, 2))
+
+
+def lim_for(u, pl=None):
+    """حدود المستخدم: الشخصي ليه حدوده الخاصة مهما كانت الخطة."""
+    pl = pl or plan_limits()
+    if u and (u.get("kind") or "business") == "personal":
+        d = dict(pl.get("free") or {})
+        d.update(PERSONAL_LIMITS)
+        return d
+    return pl.get((u or {}).get("plan") or "free", pl["free"])
+
+
 _FR_WORDS = (" le ", " la ", " les ", " une ", " un ", " est ", " pour ", " des ", " je ", " tu ",
              " qu'", " c'est ", " avec ", " vous ", " nous ", " sur ", " dans ")
 _EN_WORDS = (" the ", " is ", " are ", " what ", " how ", " and ", " you ", " for ", " with ",
@@ -598,6 +625,8 @@ def trial_state(u):
     """(locked, days_left): حساب مجاني عدّى TRIAL_DAYS بيتقفل. المالك والاشتراك المدفوع مش متأثرين."""
     if not u:
         return False, TRIAL_DAYS
+    if (u.get("kind") or "business") == "personal":
+        return False, None          # الحساب الشخصي مجاني: مفيش أيام تجربة ولا قفل
     if (u.get("plan") or "free") != "free":
         return False, None
     left = trial_left(u.get("created_at"))
@@ -1000,7 +1029,7 @@ def terms_page(user=None):
 
 def tools_card(user, tok):
     _pl = plan_limits()
-    lim = _pl.get(user["plan"], _pl["free"])["tools"]
+    lim = lim_for(user, _pl)["tools"]
     used = _tools_today(user["id"])
     note = ("<p class=\"muted\">ملفات النهارده: " + str(used) + " من " + str(lim) + " · باقي لك "
             + str(max(0, lim - used)) + " ملف" + ("" if user["plan"] != "free" else " (الخطة المجانية)") + "</p>")
@@ -1838,7 +1867,7 @@ setState('idle', 'اضغط الزرار واتكلم');
 
 def dash(user, msg="", err="", tok=None):
     today = usage_today(user["id"])
-    lim = plan_limits().get(user["plan"], plan_limits()["free"])
+    lim = lim_for(user)
     exp = user["exp"].strftime("%Y-%m-%d") if user["exp"] else "بدون تاريخ انتهاء"
     plan_ar = PLAN_AR.get(user["plan"], user["plan"])
     notice = ""
@@ -1908,9 +1937,9 @@ __WORKAREA__
     elif _personal:
         planbox = ('<div class="card" style="border-color:#1f6feb;background:#0d1b2a">'
                    '<h3>حسابك مجاني</h3>'
-                   '<p class="muted" style="margin:6px 0">من غير باقات ولا أكواد. عندك '
-                   + str(TRIAL_DAYS) + ' أيام من يوم التسجيل، فاضل لك <b>' + str(max(0, days_left)) + ' يوم</b>.</p>'
-                   '<p class="muted" style="margin:6px 0">وبتاخد 10 رسائل وملف واحد في اليوم.</p></div>')
+                   '<p class="muted" style="margin:6px 0">من غير باقات ولا أكواد ولا تاريخ انتهاء.</p>'
+                   '<p class="muted" style="margin:6px 0">وبتاخد <b>' + str(PERSONAL_LIMITS["chat"]) + ' رسالة</b> و'
+                   + str(PERSONAL_LIMITS["tools"]) + ' ملفات في اليوم.</p></div>')
     elif user["plan"] == "free":
         planbox = ('<div class="card" style="border-color:#1f6feb;background:#0d1b2a">'
                    '<h3>التجربة المجانية شغالة — فاضل لك ' + str(days_left) + ' يوم</h3>'
@@ -3107,7 +3136,7 @@ def voice_gate(u, text):
     if _send_intent(text):
         return {"reply": "افتح صفحة الإرسال في الموقع واكتب المستلم والنص بنفسك. هتشوف معاينة وتأكد قبل أي إرسال."}
     _pl = plan_limits()
-    lim = _pl.get(u["plan"], _pl["free"])["chat"]
+    lim = lim_for(u, _pl)["chat"]
     if not unlimited(u) and usage_today(u["id"]) >= lim:
         return {"reply": limit_message(lim)}
     return None
@@ -3533,7 +3562,7 @@ def image_reply(u, text):
     if not want_picture(text):
         return None
     _pl = plan_limits()
-    per_day = int(_pl.get(u["plan"], _pl["free"]).get("images", IMG_DAILY))
+    per_day = int(lim_for(u, _pl).get("images", IMG_DAILY))
     used = image_used_today(u["id"])
     if used >= per_day:
         return "وصلت حد الصور النهارده (" + str(per_day) + " صورة). جرّب تاني بكرة."
@@ -4195,7 +4224,7 @@ def chat_answer(u, text, mode="text"):
         log_event(u["id"], "chat", text[:120])
         return {"reply": _mem}
     _pl = plan_limits()
-    lim = _pl.get(u["plan"], _pl["free"])["chat"]
+    lim = lim_for(u, _pl)["chat"]
     used = usage_today(u["id"])
     if not unlimited(u) and used >= lim:
         return {"reply": limit_message(lim)}
@@ -4603,7 +4632,7 @@ def _handle(h, method, path, raw):
                      set_cookies=[_cookie(CSRF, tok_now, 86400, http_only=False)])
             return True
         _pl = plan_limits()
-        lim = _pl.get(u["plan"], _pl["free"])["tools"]
+        lim = lim_for(u, _pl)["tools"]
         if _tools_today(u["id"]) >= lim:
             _respond(h, 200, dash(u, err="وصلت حد الملفات النهارده (" + str(lim) + "). بكرة يرجع، أو فعّل كود اشتراك.", tok=tok_now),
                      set_cookies=[_cookie(CSRF, tok_now, 86400, http_only=False)])
