@@ -1015,6 +1015,7 @@ def groq_once(system, prompt, temperature=0.4, max_tokens=700, timeout=GROQ_TIME
             txt = _strip_think((((d.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip())
             if len(txt) > 1:
                 GOOD["m"] = model
+                print("groq once ok", model, len(txt), flush=True)
                 return txt
         except Exception as e:
             print("groq once", model, type(e).__name__, str(e)[:120], _err_body(e), flush=True)
@@ -1057,6 +1058,7 @@ def groq_stream(system, prompt, history=None, temperature=0.4, max_tokens=700, t
                 if _rest:
                     yield _rest
             GOOD["m"] = model
+            print("groq stream ok", model, flush=True)
             return
         except Exception as e:
             last = e
