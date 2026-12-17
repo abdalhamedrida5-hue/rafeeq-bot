@@ -580,16 +580,16 @@ def call(url, payload, timeout=60):
         print("TIMING model", _m.group(1) if _m else "?", round(time.time() - _t, 2), "ERR", type(e).__name__, flush=True)
         raise
 
-def _gen(url, body):
+def _gen(url, body, timeout=60):
     """نداء توليد مع تفضيل إيقاف التفكير؛ لو الموديل رفض الإعداد يرجع للعادي."""
     try:
-        return call(url, body)
+        return call(url, body, timeout)
     except urllib.error.HTTPError as e:
         if e.code == 400 and "thinkingConfig" in (body.get("generationConfig") or {}):
             b2 = json.loads(json.dumps(body))
             b2["generationConfig"].pop("thinkingConfig", None)
             print("gemini thinkingConfig rejected, retrying without", flush=True)
-            return call(url, b2)
+            return call(url, b2, timeout)
         raise
 
 
@@ -656,7 +656,7 @@ def ask_gemini(key, system, text):
         for model in (order if attempt == 0 else order[:2]):
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
             try:
-                data = _gen(url, body)
+                data = _gen(url, body, 15)
                 _fr = (data["candidates"][0].get("finishReason") or "")
                 if _fr and _fr != "STOP":
                     print("gemini finish", model, _fr, flush=True)
