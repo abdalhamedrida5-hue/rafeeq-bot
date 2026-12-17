@@ -75,6 +75,47 @@ def plan_limits():
     return out
 
 
+_FR_WORDS = (" le ", " la ", " les ", " une ", " un ", " est ", " pour ", " des ", " je ", " tu ",
+             " qu'", " c'est ", " avec ", " vous ", " nous ", " sur ", " dans ")
+_EN_WORDS = (" the ", " is ", " are ", " what ", " how ", " and ", " you ", " for ", " with ",
+             " please ", " can ", " this ", " that ", " explain ", " write ", " translate ")
+
+
+def detect_lang(text):
+    """لغة رسالة العميل: عربى، إنجليزى، فرنسى، أو لغة تانية بحروف لاتينية."""
+    t = str(text or "")
+    ar = len(re.findall(r"[\u0600-\u06FF]", t))
+    lat = len(re.findall(r"[A-Za-z]", t))
+    if ar >= 3 and ar >= lat:
+        return "ar"
+    low = " " + t.lower() + " "
+    fr = sum(low.count(w) for w in _FR_WORDS)
+    en = sum(low.count(w) for w in _EN_WORDS)
+    if fr > en and fr >= 2:
+        return "fr"
+    if en >= 1:
+        return "en"
+    return "other" if lat >= 3 else "ar"
+
+
+_LANG_NAME = {"en": "الإنجليزية (English)", "fr": "الفرنسية (Français)"}
+
+
+def lang_block(text):
+    """تعليمة لغة صريحة فى آخر السياق — الكود بيحدد اللغة، مش الموديل."""
+    if re.search(r"(ترجم|ترجمه|ترجمي|translate|بالعربي|بالإنجليزي|بالانجليزي|to arabic|to english|into arabic|into english)", str(text or ""), re.I):
+        return ""          # طلب ترجمة: اللغة المستهدفة بتيجى من الطلب نفسه مش من لغة الرسالة
+    lg = detect_lang(text)
+    if lg in ("ar",):
+        return ""
+    if lg == "other":
+        return ("\n## لغة هذا الرد (إلزامى)\nرسالة العميل مكتوبة بلغة أجنبية. اكتب ردك كله بنفس لغته بالظبط، "
+                "ومن غير أى كلمة عربية. متترجمش السؤال، جاوب على طول.")
+    nm = _LANG_NAME.get(lg, "الإنجليزية")
+    return ("\n## لغة هذا الرد (إلزامى)\nرسالة العميل الحالية مكتوبة بـ" + nm + ". اكتب ردك كله بـ" + nm +
+            " من غير أى كلمة عربية. متترجمش السؤال، جاوب على طول بنفس الأسلوب القصير.")
+
+
 def plan_save_limits(data):
     setting_set("plan_limits", json.dumps(data, ensure_ascii=False))
     _PL["v"] = None
@@ -2461,9 +2502,10 @@ def chat_system_kb(u, mode, text):
     base = chat_system(u, mode)
     try:
         import bot as _b
-        return _b.with_kb(base, text)
+        base = _b.with_kb(base, text)
     except Exception:
-        return base
+        pass
+    return base + lang_block(text)
 
 
 def mem_said(uid, limit=10):
