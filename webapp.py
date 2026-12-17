@@ -2487,9 +2487,10 @@ LANG_RULES = """
 def chat_system(u, mode="text"):
     """سياق المحادثة حسب هوية المتحدث ونوع الرسالة (نص/صوت)."""
     base = OWNER_SYSTEM if owner_only(u) else CUSTOMER_SYSTEM
-    return (base + "\n" + EGYPTIAN_STYLE + "\n" + LANG_RULES + "\n" + REPLY_RULES + today_line()
+    return (base + "\n" + EGYPTIAN_STYLE + "\n" + REPLY_RULES + today_line()
             + (("\n" + VOICE_STYLE) if mode == "voice" else "")
-            + mem_block_said(u["id"]))
+            + mem_block_said(u["id"])
+            + "\n" + LANG_RULES)
 
 # ===== الصوت: فهم الرسائل الصوتية + الرد بصوت مصري =====
 # نفس الأصوات المصرية المستخدمة في بوت تليجرام: سلمى (ست) وشاكر (راجل).
