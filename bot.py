@@ -900,6 +900,9 @@ GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODELS = [m.strip() for m in (os.environ.get("GROQ_MODEL") or "openai/gpt-oss-20b,openai/gpt-oss-120b").split(",") if m.strip()]
 GROQ_TIMEOUT = 12
 GROQ_EFFORT = (os.environ.get("GROQ_EFFORT") or "").strip()  # low/medium/high لموديلات gpt-oss (اختياري)
+# Cloudflare ورا api.groq.com بيرفض UA بتاع urllib (error code 1010)، فبنبعت UA عادي
+GROQ_UA = (os.environ.get("GROQ_UA") or "").strip() or (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
 
 
 def _err_body(e):
@@ -994,7 +997,10 @@ def _groq_req(model, system, messages, temperature, max_tokens, stream):
     if GROQ_EFFORT:
         body["reasoning_effort"] = GROQ_EFFORT
     return urllib.request.Request(GROQ_URL, json.dumps(body).encode(),
-                                  {"Content-Type": "application/json", "Authorization": "Bearer " + GROQ_KEY})
+                                  {"Content-Type": "application/json",
+                                   "Authorization": "Bearer " + GROQ_KEY,
+                                   "Accept": "application/json",
+                                   "User-Agent": GROQ_UA})
 
 
 def groq_once(system, prompt, temperature=0.4, max_tokens=700, timeout=GROQ_TIMEOUT):
