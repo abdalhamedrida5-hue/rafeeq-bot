@@ -2190,6 +2190,7 @@ def pw_auth_card(err="", msg="", tok=None):
           <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="radio" name="kind" value="business" checked> نشاط</label>
           <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="radio" name="kind" value="personal"> شخصي</label>
         </div>
+        <script>if(/[?&]kind=personal/.test(location.search)){var _pk=document.querySelector('input[name=kind][value=personal]');if(_pk)_pk.checked=true;}</script>
         <input name="name" placeholder="الاسم" autocomplete="name" required>
         <input name="email" type="email" placeholder="الإيميل" autocomplete="email" required style="margin-top:8px">
         <input name="password" type="password" placeholder="باسورد 8 حروف على الأقل" autocomplete="new-password" required style="margin-top:8px">
