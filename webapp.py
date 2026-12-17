@@ -3017,7 +3017,8 @@ def ask_stream(system, prompt, temperature=0.4, max_tokens=700, history=None):
     """رد الموديل وهو بيتكتب (SSE): سياق المحادثة الحالية بس، ومن غير تفكير ياكل التوكنز."""
     import bot as _b
     hist = [h for h in (history or []) if ((h.get("parts") or [{}])[0].get("text") or "").strip()]
-    order = _b.model_order(3) if hasattr(_b, "model_order") else list(_b.MODELS)[:3]
+    # كل الموديلات بالترتيب (الـlite آخر الترتيب): لو القوية ضربت 429 لازم ننزل للـlite بدل ما الرد يقع
+    order = _b.model_order() if hasattr(_b, "model_order") else list(_b.MODELS)
     for model in order:
         url = ("https://generativelanguage.googleapis.com/v1beta/models/" + model
                + ":streamGenerateContent?alt=sse&key=" + _b.GEMINI_KEY)
