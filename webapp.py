@@ -1931,6 +1931,7 @@ __WORKAREA__
         planbox = ('<div class="card" style="border-color:#238636;background:#0f2417">'
                    '<h3>اشتراكك شغال</h3><p class="muted" style="margin:6px 0">خطة ' + html.escape(plan_ar) +
                    ' لحد ' + html.escape(exp) + ' — 200 رسالة و100 ملف في اليوم.</p></div>')
+    body = body.replace("__PLANBOX__", planbox)
     body = body.replace("__REDEEMCARD__", redeem)
     body = body.replace("__PWCARD__", pwcard)
     if is_locked:
