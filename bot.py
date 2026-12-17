@@ -867,6 +867,61 @@ def _prices(txt):
     return out
 
 
+_MONTHS_AR = {"يناير": 1, "فبراير": 2, "مارس": 3, "أبريل": 4, "ابريل": 4, "مايو": 5, "يونيو": 6,
+              "يوليو": 7, "أغسطس": 8, "اغسطس": 8, "سبتمبر": 9, "أكتوبر": 10, "اكتوبر": 10,
+              "نوفمبر": 11, "ديسمبر": 12}
+
+
+def date_from(*texts):
+    """أول تاريخ حقيقى فى النصوص أو اللينكات: 'DD/MM/YYYY' أو 'MM/YYYY'، وفاضى لو مفيش."""
+    blob = " ".join(str(t or "") for t in texts)
+    if not blob.strip():
+        return ""
+    m = re.search(r"(20\d\d)[-/](\d{1,2})[-/](\d{1,2})", blob)
+    if m:
+        mo, d = int(m.group(2)), int(m.group(3))
+        if 1 <= mo <= 12 and 1 <= d <= 31:
+            return "%02d/%02d/%s" % (d, mo, m.group(1))
+    m = re.search(r"(\d{1,2})/(\d{1,2})/(20\d\d)", blob)
+    if m:
+        d, mo = int(m.group(1)), int(m.group(2))
+        if 1 <= mo <= 12 and 1 <= d <= 31:
+            return "%02d/%02d/%s" % (mo, d, m.group(3))
+    for name, num in _MONTHS_AR.items():
+        m = re.search(name + r"\s*(20\d\d)", blob)
+        if m:
+            return "%02d/%s" % (num, m.group(1))
+    return ""
+
+
+def _store_of(url):
+    m = re.match(r"https?://(?:www\.)?([^/]+)", str(url or ""))
+    return (m.group(1) if m else "").strip()
+
+
+_STOP_Q = {"سعر", "كام", "بكام", "النهارده", "النهاردة", "اليوم", "مصر", "عايز", "أعرف", "اعرف",
+           "ايه", "إيه", "دلوقتى", "دلوقتي", "منين", "حوالى", "حوالي", "نسخة", "جيجا", "ذاكرته",
+           "النسخه", "النسخة", "سعره", "السعر", "قولى", "قولي", "ممكن", "لو", "سمحت"}
+
+
+def _norm(txt):
+    """توحيد الحروف العربية عشان «آيفون» و«ايفون» و«جيجا» و«جيجا» يتقارنوا."""
+    t = str(txt or "").lower()
+    for a, b in (("أ", "ا"), ("إ", "ا"), ("آ", "ا"), ("ى", "ي"), ("ة", "ه"), ("ؤ", "و"), ("ئ", "ي")):
+        t = t.replace(a, b)
+    return t
+
+
+def _q_tokens(q):
+    """كلمات السؤال المميزة + الأرقام (سعة/موديل) — عشان نقارن نفس المنتج بس."""
+    ql = re.sub(r"[^\w\s\u0600-\u06FF]", " ", _norm(q))
+    for ch in ("؟", "،", "؛", "٪", "ـ"):
+        ql = ql.replace(ch, " ")
+    words = [t for t in ql.split() if len(t) >= 3 and t not in _STOP_Q and not t.isdigit()]
+    nums = [t for t in ql.split() if t.isdigit() and len(t) >= 2]
+    return words, nums
+
+
 def price_note(ans, query=""):
     """سطر مقارنة سعر بس لما يكون نفس المنتج ونفس السعة ومصدر بتاريخ قريب ومعاه اسم المتجر.
     غير كده بيرجع فاضى — سعر واحد بمصدره أصدق من رقمين متضاربين."""
