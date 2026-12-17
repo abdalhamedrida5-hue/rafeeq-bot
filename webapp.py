@@ -387,7 +387,7 @@ def _warm_models():
             _code = getattr(e, "code", 0) or 0
             if isinstance(e, TimeoutError) or "timed out" in str(e).lower() or _code >= 500 or _code == 429:
                 _b.mark_bad(m)
-                print("warm bad", m, type(e).__name__, flush=True)
+                print("warm bad", m, type(e).__name__, _code, flush=True)
             else:
                 print("warm skip", m, type(e).__name__, _code, flush=True)
 
