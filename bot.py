@@ -3054,9 +3054,10 @@ h1{font-size:22px;margin:0 0 6px}p.sub{color:#9aa4b2;margin:0 0 20px}
 label{display:block;margin:14px 0 6px;font-weight:600}
 input,textarea{width:100%;box-sizing:border-box;background:#161b22;border:1px solid #30363d;color:#e6edf3;border-radius:8px;padding:10px;font:inherit}
 textarea{min-height:130px}
-button{margin-top:18px;background:#238636;color:#fff;border:0;border-radius:8px;padding:12px 20px;font-size:16px;cursor:pointer}
-.hint{color:#8b949e;font-size:13px;margin-top:4px}
+.tab{flex:1;text-align:center;padding:10px 12px;border:1px solid #30363d;border-radius:8px;color:#9aa4b2;text-decoration:none;font-weight:600}
+.tab.on{background:#1f6feb;border-color:#1f6feb;color:#fff}
 </style></head><body><div class="wrap">
+<div class="tabs"><span class="tab on">نشاط</span><a class="tab" href="/?kind=personal">حساب شخصي</a></div>
 <h1>سجّل نشاطك في رفيق</h1>
 <p class="sub">اكتب بيانات نشاطك، ورفيق هيرد على عملائك بالنيابة عنك، وتاخد كود تحطه في موقعك. بنراجع كل طلب قبل التفعيل.</p>
 <form method="POST" action="/register">
