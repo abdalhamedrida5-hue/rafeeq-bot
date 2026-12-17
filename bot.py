@@ -902,6 +902,16 @@ GROQ_TIMEOUT = 12
 GROQ_EFFORT = (os.environ.get("GROQ_EFFORT") or "").strip()  # low/medium/high لموديلات gpt-oss (اختياري)
 
 
+def _err_body(e):
+    """جسم خطأ المزوّد (Groq بيرجّع سبب الرفض في الـbody، والاستثناء لوحده مش بيقول حاجة)."""
+    try:
+        if hasattr(e, "read"):
+            return (e.read() or b"").decode("utf-8", "replace")[:200].replace("\n", " ")
+    except Exception:
+        pass
+    return ""
+
+
 def _strip_think(txt):
     """بيشيل أي بلوك تفكير <think>...</think> من النص (موديلات gpt-oss بترجّعه في الرد لو الإعداد مش hidden)."""
     if not txt or "<think" not in txt.lower():
@@ -1001,7 +1011,7 @@ def groq_once(system, prompt, temperature=0.4, max_tokens=700, timeout=GROQ_TIME
                 GOOD["m"] = model
                 return txt
         except Exception as e:
-            print("groq once", model, type(e).__name__, str(e)[:120], flush=True)
+            print("groq once", model, type(e).__name__, str(e)[:120], _err_body(e), flush=True)
     return None
 
 
@@ -1044,7 +1054,7 @@ def groq_stream(system, prompt, history=None, temperature=0.4, max_tokens=700, t
             return
         except Exception as e:
             last = e
-            print("groq stream", model, type(e).__name__, str(e)[:120], flush=True)
+            print("groq stream", model, type(e).__name__, str(e)[:120], _err_body(e), flush=True)
     if last is not None:
         raise last
 
