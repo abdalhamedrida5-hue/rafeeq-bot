@@ -174,6 +174,7 @@ def ensure_pw_schema():
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT",
         "CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_uniq ON users (lower(email))",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS session_ver INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'business'",
         """CREATE TABLE IF NOT EXISTS pw_resets (
              token_hash TEXT PRIMARY KEY,
              user_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -623,7 +624,7 @@ def current_user(h):
     r = None
     for _try in range(3):
         try:
-            r = q1("SELECT id,email,name,picture,is_admin,status,plan,plan_expires_at,session_ver,password_hash,created_at FROM users WHERE id=%s", (uid,))
+            r = q1("SELECT id,email,name,picture,is_admin,status,plan,plan_expires_at,session_ver,password_hash,created_at,kind FROM users WHERE id=%s", (uid,))
             break
         except Exception as e:
             print("current_user db error", _try, type(e).__name__, str(e)[:100], flush=True)
@@ -635,7 +636,8 @@ def current_user(h):
     if int(r[8] or 0) != ver:
         return None
     u = {"id": r[0], "email": r[1], "name": r[2], "picture": r[3], "is_admin": bool(r[4]),
-         "status": r[5], "plan": r[6], "exp": r[7], "has_pw": bool(r[9]), "created_at": r[10]}
+         "status": r[5], "plan": r[6], "exp": r[7], "has_pw": bool(r[9]), "created_at": r[10],
+         "kind": (r[11] or "business")}
     if u["status"] != "active":
         return None
     if u["plan"] in ("monthly", "yearly") and u["exp"] and u["exp"].timestamp() < time.time():
@@ -2184,6 +2186,10 @@ def pw_auth_card(err="", msg="", tok=None):
       <h3>حساب جديد</h3>
       <form method="POST" action="/auth/signup">
         <input type="hidden" name="_csrf" value="__T__">
+        <div class="grid two" style="margin-bottom:10px">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="radio" name="kind" value="business" checked> نشاط</label>
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="radio" name="kind" value="personal"> شخصي</label>
+        </div>
         <input name="name" placeholder="الاسم" autocomplete="name" required>
         <input name="email" type="email" placeholder="الإيميل" autocomplete="email" required style="margin-top:8px">
         <input name="password" type="password" placeholder="باسورد 8 حروف على الأقل" autocomplete="new-password" required style="margin-top:8px">
@@ -2204,6 +2210,14 @@ def _csrf_ok(h, form=None, js=None):
 def _redirect(h, to):
     _respond(h, 303, "", headers={"Location": to})
 
+
+PERSONAL_SYSTEM = (
+    "انت «رفيق»، المساعد الشخصي بتاع صاحب الحساب ده. "
+    "ده حساب شخصي مش نشاط: مفيش عملاء ولا أكواد تفعيل ولا باقات، فمتتكلمش عن «عملاء» ولا «كود» ولا «اشتراك». "
+    "ساعده في يومه: أسئلة تقنية ومعرفية، تنظيم مهامه، كتابة وترجمة وشرح، وأي حاجة يطلبها. "
+    "نفس الأسلوب: مصري، قصير، عملي، الإجابة في أول سطر من غير مقدمات. "
+    "متوعدش بحاجة مش قادر تعملها، ولو مش متأكد قول مش عارف أو دوّر. "
+)
 
 CUSTOMER_SYSTEM = (
     "انت «رفيق»، مساعد رقمي مصري بيجاوب على أسئلة العمل التقني: أمان المواقع، الموبايل والبرمجة، التصميم ثلاثي الأبعاد، الأوتوكاد، والمحاسبة المبسطة. "
@@ -2577,7 +2591,12 @@ LANG_RULES = """
 
 def chat_system(u, mode="text"):
     """سياق المحادثة حسب هوية المتحدث ونوع الرسالة (نص/صوت)."""
-    base = OWNER_SYSTEM if owner_only(u) else CUSTOMER_SYSTEM
+    if owner_only(u):
+        base = OWNER_SYSTEM
+    elif (u.get("kind") or "business") == "personal":
+        base = PERSONAL_SYSTEM
+    else:
+        base = CUSTOMER_SYSTEM
     return (base + "\n" + EGYPTIAN_STYLE + "\n" + REPLY_RULES + today_line()
             + (("\n" + VOICE_STYLE) if mode == "voice" else "")
             + mem_block_said(u["id"])
@@ -4281,11 +4300,11 @@ def _handle(h, method, path, raw):
                 _respond(h, 400, page("دخول", '<div class="card" style="border-color:#9e6a03;background:#2d2100"><b>اكتب اسم، وإيميل صحيح، وباسورد 8 حروف على الأقل.</b></div><p><a class="btn" href="/">رجوع</a></p>'))
                 return True
             if q1("SELECT id FROM users WHERE lower(email)=%s", (email,)):
-                _respond(h, 400, page("دخول", '<div class="card" style="border-color:#9e6a03;background:#2d2100"><b>الإيميل ده مسجل عندنا بالفعل. لو سجلت بجوجل: دخل بجوجل وبعدين حط باسورد من لوحتك (نفس الحساب، مش حساب جديد). لو عندك باسورد: سجّل دخول.</b></div><p><a class="btn" href="/">رجوع</a></p>'))
-                return True
+            if kind not in ("business", "personal"):
+                kind = "business"
             try:
-                row = q1("INSERT INTO users (email,name,password_hash,plan,last_seen_at) VALUES (%s,%s,%s,'free',now()) RETURNING id",
-                         (email, name, hash_pw(pw)))
+                row = q1("INSERT INTO users (email,name,password_hash,plan,kind,last_seen_at) VALUES (%s,%s,%s,'free',%s,now()) RETURNING id",
+                         (email, name, hash_pw(pw), kind))
             except Exception as e:
                 print("signup error", type(e).__name__, str(e)[:120], flush=True)
                 _respond(h, 500, page("دخول", '<div class="card"><h2>مش قادر أعمل الحساب دلوقتي</h2></div>'))
