@@ -567,7 +567,7 @@ def client_for(chat_id):
         c = CLIENTS[DEFAULT_CODE]
     return code, c
 
-def call(url, payload, timeout=60):
+def call(url, payload, timeout=20):
     req = urllib.request.Request(url, json.dumps(payload).encode(), {"Content-Type": "application/json"})
     _t = time.time()
     _m = re.search(r"/models/([^:?]+)", url)
@@ -3282,18 +3282,24 @@ except Exception as _e:
 
 try:
     import active
+except ModuleNotFoundError:
+    active = None          # موديول اختيارى مش موجود — الوظيفة بترجع رسالة واضحة للمالك
 except Exception as _e:
     active = None
     print("active module missing", type(_e).__name__, flush=True)
 
 try:
     import report
+except ModuleNotFoundError:
+    report = None          # موديول اختيارى مش موجود — الوظيفة بترجع رسالة واضحة للمالك
 except Exception as _e:
     report = None
     print("report module missing", type(_e).__name__, flush=True)
 
 try:
     import brains
+except ModuleNotFoundError:
+    brains = None          # موديول اختيارى مش موجود — الوظيفة بترجع رسالة واضحة للمالك
 except Exception as _e:
     brains = None
     print("brains module missing", type(_e).__name__, flush=True)
