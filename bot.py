@@ -969,7 +969,8 @@ def price_note(ans, query=""):
             if not (base * 0.5 <= q <= base * 2.0):
                 continue
             diff = round(abs(q - base) / base * 100)
-            if diff < 5:
+            if diff < 5 or diff > 40:
+                # فرق أقل من 5% تشويش، وأكتر من 40% غالبًا نسخة/سعة مختلفة مش نفس الحاجة
                 continue
             return ("نفس المنتج عند " + store + " بتاريخ " + d + ": " + "{:,.0f}".format(q)
                     + " (فرق " + str(diff) + "%) — أكد السعر قبل ما تحجز")
