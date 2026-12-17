@@ -1269,9 +1269,72 @@ def _is_social(url):
     return any(h in low for h in _SOCIAL)
 
 
+_PRICE_Q = re.compile(r"(سعر|أسعار|اسعار|بكام|كام|price|cost|ثمن|تمن)")
+FRESH_DAYS = 120
+
+
+def _is_price_q(q):
+    """سؤال سعر/منتج؟ الفلتر الثقيل بيتطبق على النوع ده بس عشان منكسرش باقى الأسئلة."""
+    return bool(_PRICE_Q.search(_norm(q)))
+
+
+def _age_days(*texts):
+    """عمر المصدر بالأيام: تاريخ كامل لو موجود، وإلا السنة لوحدها (عشان مقال 2024 ما يعدّى)."""
+    d = date_from(*texts)
+    if len(d) == 10:
+        try:
+            dd, mm, yy = [int(x) for x in d.split("/")]
+            return (time.time() - time.mktime((yy, mm, dd, 12, 0, 0, 0, 0, -1))) / 86400
+        except Exception:
+            return None
+    blob = " ".join(str(t or "") for t in texts)
+    years = [int(y) for y in re.findall(r"(20\d\d)", blob) if 2000 <= int(y) <= 2100]
+    if years:
+        cur = int(time.strftime("%Y"))
+        old = min(years)
+        if old < cur:
+            return (cur - old) * 365.0
+        return 0.0
+    return None
+
+
+def _blob_ok(q, blob):
+    """نفس المنتج ونفس السعة؟ كل أرقام السؤال لازم تكون موجودة، وكلماته المميزة كمان."""
+    words, nums = _q_tokens(q)
+    if not words:
+        return True
+    blob = _norm(blob)
+    if not all(n in blob for n in nums):
+        return False
+    return sum(1 for w in words if w in blob) >= min(2, len(words))
+
+
+def filter_hits(q, hits):
+    """أسئلة السعر: نرمى أى مصدر مش عن نفس المنتج/السعة، والأقدم من 120 يوم، والأحدث الأول."""
+    hits = list(hits or [])
+    if not _is_price_q(q):
+        return hits
+    keep = []
+    for h in hits:
+        try:
+            title, link, snip = h[0], h[1], h[2]
+        except Exception:
+            continue
+        if not _blob_ok(q, str(title or "") + " " + str(snip or "")):
+            print("hit product mismatch", str(link)[:60], flush=True)
+            continue
+        age = _age_days(title, snip, link)
+        if age is not None and (age > FRESH_DAYS or age < -2):
+            print("hit too old", str(link)[:60], round(age), flush=True)
+            continue
+        keep.append((h, age))
+    keep.sort(key=lambda x: (x[1] is None, x[1] if x[1] is not None else 0))
+    return [h for h, _ in keep]
+
+
 def answer_from_pages(q, hits, want_date=True, deadline=None):
     """يقرا أول صفحتين من نتايج البحث ويطلع إجابة برقم وتاريخ ومصدر — بمهلة صارمة."""
-    _hits = [h for h in hits if not _is_social(h[1])]
+    _hits = filter_hits(q, [h for h in hits if not _is_social(h[1])])
     for title, link in _hits[:2]:
         if deadline and time.time() > deadline:
             print("pages deadline hit", flush=True)
@@ -1502,7 +1565,7 @@ def answer_from_snippets(q, hits, deadline=None):
     """إجابة من مقتطفات نتايج البحث نفسها. المصدر هو الصفحة اللي الرقم طالع منها فعلًا، ومفيش سوشيال."""
     if deadline and time.time() > deadline:
         return "", []
-    hits = [h for h in hits if not _is_social(h[1])][:5]
+    hits = filter_hits(q, [h for h in hits if not _is_social(h[1])])[:5]
     LAST_SNIPS[:] = hits
     if not hits:
         return "", []
@@ -1818,6 +1881,14 @@ def search_web(q):
             continue
         if len(body) < 200:
             continue
+        if _is_price_q(q):
+            if not _blob_ok(q, str(ptitle or "") + " " + str(body[:4000])):
+                print("fallback page product mismatch", str(link)[:60], flush=True)
+                continue
+            _age = _age_days(ptitle, str(body[:600]), link)
+            if _age is not None and (_age > FRESH_DAYS or _age < -2):
+                print("fallback page too old", str(link)[:60], round(_age), flush=True)
+                continue
         answer = ask_once("انت مساعد بيجاوب بالعامية المصرية بمصدر واضح.",
                           "ده نص صفحة (" + link + "):\n\n" + body + "\n\n---\nسؤال المستخدم: " + q
                           + "\n\nلو الصفحة دي مش عن نفس الموضوع اللي بيسأل عنه المستخدم، اكتب كلمة واحدة بس: غير-متعلق. "
