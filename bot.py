@@ -895,9 +895,82 @@ def extract_order():
     return lite + strong
 
 
+GROQ_KEY = (os.environ.get("GROQ_API_KEY") or "").strip()
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_MODELS = [m.strip() for m in (os.environ.get("GROQ_MODEL") or "openai/gpt-oss-20b,openai/gpt-oss-120b").split(",") if m.strip()]
+GROQ_TIMEOUT = 12
+
+
+def _groq_req(model, system, messages, temperature, max_tokens, stream):
+    body = {"model": model, "messages": ([{"role": "system", "content": system}] if system else []) + messages,
+            "temperature": temperature, "max_tokens": max_tokens, "stream": bool(stream)}
+    return urllib.request.Request(GROQ_URL, json.dumps(body).encode(),
+                                  {"Content-Type": "application/json", "Authorization": "Bearer " + GROQ_KEY})
+
+
+def groq_once(system, prompt, temperature=0.4, max_tokens=700, timeout=GROQ_TIMEOUT):
+    """نداء واحد على Groq (OpenAI-compatible). بيرجع النص أو None لو فشل كله."""
+    if not GROQ_KEY:
+        return None
+    for model in GROQ_MODELS:
+        try:
+            with urllib.request.urlopen(_groq_req(model, system, [{"role": "user", "content": prompt}],
+                                                  temperature, max_tokens, False), timeout=timeout) as r:
+                d = json.loads(r.read().decode("utf-8", "replace"))
+            txt = (((d.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+            if len(txt) > 1:
+                GOOD["m"] = model
+                return txt
+        except Exception as e:
+            print("groq once", model, type(e).__name__, str(e)[:120], flush=True)
+    return None
+
+
+def groq_stream(system, prompt, history=None, temperature=0.4, max_tokens=700, timeout=GROQ_TIMEOUT):
+    """ستريم من Groq بنفس شكل Gemini (delta نصية). بيرمي آخر استثناء لو كل الموديلات فشلت."""
+    if not GROQ_KEY:
+        return
+    msgs = []
+    for h in (history or []):
+        txt = ((h.get("parts") or [{}])[0].get("text") or "").strip()
+        if txt:
+            msgs.append({"role": "assistant" if h.get("role") == "model" else "user", "content": txt})
+    msgs.append({"role": "user", "content": prompt})
+    last = None
+    for model in GROQ_MODELS:
+        try:
+            with urllib.request.urlopen(_groq_req(model, system, msgs, temperature, max_tokens, True),
+                                        timeout=timeout) as r:
+                for line in r:
+                    line = line.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    pay = line[5:].strip()
+                    if not pay or pay == "[DONE]":
+                        continue
+                    try:
+                        d = json.loads(pay)
+                    except Exception:
+                        continue
+                    delta = (((d.get("choices") or [{}])[0].get("delta") or {}).get("content")) or ""
+                    if delta:
+                        yield delta
+            GOOD["m"] = model
+            return
+        except Exception as e:
+            last = e
+            print("groq stream", model, type(e).__name__, str(e)[:120], flush=True)
+    if last is not None:
+        raise last
+
+
 def ask_once(system, prompt, temperature=0.4, max_tokens=900, budget=0, fast=False):
     """One-shot model call with no chat history. budget>0: أقصى ثواني إجمالية لكل المحاولات."""
     _end = (time.time() + budget) if budget else 0
+    if GROQ_KEY:
+        _g = groq_once(system, prompt, temperature, max_tokens)
+        if _g:
+            return _g
     body = {"system_instruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens,
@@ -5060,6 +5133,9 @@ def health_info():
         "uptime_s": int(time.time() - START_TS),
         "models": MODELS,
         "good_model": GOOD["m"],
+        "groq": bool(GROQ_KEY),
+        "groq_models": GROQ_MODELS if GROQ_KEY else [],
+        "chain": ((["groq"] if GROQ_KEY else []) + ["gemini"]),
         "store": STORE_SOURCE,
         "history_store": ("on" if HIST_STORE["on"] else "off") if HIST_STORE["on"] is not None else "unknown",
         "clients": len(all_clients()),
