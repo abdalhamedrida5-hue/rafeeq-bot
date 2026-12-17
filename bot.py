@@ -899,11 +899,90 @@ GROQ_KEY = (os.environ.get("GROQ_API_KEY") or "").strip()
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODELS = [m.strip() for m in (os.environ.get("GROQ_MODEL") or "openai/gpt-oss-20b,openai/gpt-oss-120b").split(",") if m.strip()]
 GROQ_TIMEOUT = 12
+GROQ_EFFORT = (os.environ.get("GROQ_EFFORT") or "").strip()  # low/medium/high لموديلات gpt-oss (اختياري)
+
+
+def _strip_think(txt):
+    """بيشيل أي بلوك تفكير <think>...</think> من النص (موديلات gpt-oss بترجّعه في الرد لو الإعداد مش hidden)."""
+    if not txt or "<think" not in txt.lower():
+        return txt or ""
+    out, low = [], txt.lower()
+    i = 0
+    while True:
+        j = low.find("<think", i)
+        if j < 0:
+            out.append(txt[i:])
+            break
+        out.append(txt[i:j])
+        k = low.find("</think", j)
+        if k < 0:
+            break
+        k2 = low.find(">", k)
+        i = (k2 + 1) if k2 >= 0 else len(txt)
+    return "".join(out).strip()
+
+
+def _think_feed():
+    """فلتر ستريم: بيمنع أي تفكير إنه يوصل للمستخدم، حتى لو اتقسم على أكتر من دلتا."""
+    st = {"in": False, "buf": ""}
+
+    def feed(txt):
+        if not txt:
+            return ""
+        st["buf"] += txt
+        out = []
+        while True:
+            b = st["buf"]
+            lb = b.lower()
+            if not st["in"]:
+                i = lb.find("<think")
+                if i < 0:
+                    keep = 0
+                    for k in range(1, 7):
+                        if lb.endswith("<think"[:k]):
+                            keep = k
+                    if len(b) > keep:
+                        out.append(b[:len(b) - keep])
+                        st["buf"] = b[len(b) - keep:]
+                    break
+                if i:
+                    out.append(b[:i])
+                st["buf"] = b[i:]
+                j = lb.find(">", i)
+                if j < 0:
+                    break
+                st["buf"] = b[j + 1:]
+                st["in"] = True
+            else:
+                j = lb.find("</think")
+                if j < 0:
+                    keep = 0
+                    for k in range(1, 8):
+                        if lb.endswith("</think"[:k]):
+                            keep = k
+                    st["buf"] = b[len(b) - keep:] if keep else ""
+                    break
+                j2 = lb.find(">", j)
+                if j2 < 0:
+                    break
+                st["buf"] = b[j2 + 1:]
+                st["in"] = False
+        return "".join(out)
+
+    def tail():
+        rest = "" if st["in"] else st["buf"]
+        st["buf"] = ""
+        return rest
+
+    return feed, tail
 
 
 def _groq_req(model, system, messages, temperature, max_tokens, stream):
     body = {"model": model, "messages": ([{"role": "system", "content": system}] if system else []) + messages,
-            "temperature": temperature, "max_tokens": max_tokens, "stream": bool(stream)}
+            "temperature": temperature, "max_tokens": max_tokens, "stream": bool(stream),
+            "reasoning_format": "hidden"}
+    if GROQ_EFFORT:
+        body["reasoning_effort"] = GROQ_EFFORT
     return urllib.request.Request(GROQ_URL, json.dumps(body).encode(),
                                   {"Content-Type": "application/json", "Authorization": "Bearer " + GROQ_KEY})
 
@@ -917,7 +996,7 @@ def groq_once(system, prompt, temperature=0.4, max_tokens=700, timeout=GROQ_TIME
             with urllib.request.urlopen(_groq_req(model, system, [{"role": "user", "content": prompt}],
                                                   temperature, max_tokens, False), timeout=timeout) as r:
                 d = json.loads(r.read().decode("utf-8", "replace"))
-            txt = (((d.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+            txt = _strip_think((((d.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip())
             if len(txt) > 1:
                 GOOD["m"] = model
                 return txt
@@ -941,6 +1020,7 @@ def groq_stream(system, prompt, history=None, temperature=0.4, max_tokens=700, t
         try:
             with urllib.request.urlopen(_groq_req(model, system, msgs, temperature, max_tokens, True),
                                         timeout=timeout) as r:
+                _feed, _tail = _think_feed()
                 for line in r:
                     line = line.decode("utf-8", "replace").strip()
                     if not line.startswith("data:"):
@@ -954,7 +1034,12 @@ def groq_stream(system, prompt, history=None, temperature=0.4, max_tokens=700, t
                         continue
                     delta = (((d.get("choices") or [{}])[0].get("delta") or {}).get("content")) or ""
                     if delta:
-                        yield delta
+                        _vis = _feed(delta)
+                        if _vis:
+                            yield _vis
+                _rest = _tail()
+                if _rest:
+                    yield _rest
             GOOD["m"] = model
             return
         except Exception as e:
@@ -5135,6 +5220,7 @@ def health_info():
         "good_model": GOOD["m"],
         "groq": bool(GROQ_KEY),
         "groq_models": GROQ_MODELS if GROQ_KEY else [],
+        "groq_effort": (GROQ_EFFORT or "default"),
         "chain": ((["groq"] if GROQ_KEY else []) + ["gemini"]),
         "store": STORE_SOURCE,
         "history_store": ("on" if HIST_STORE["on"] else "off") if HIST_STORE["on"] is not None else "unknown",
