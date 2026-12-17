@@ -2427,10 +2427,23 @@ def _web_answer(text, voice=False):
     if srcs:
         t, u = srcs[0]
         out += ("\nالمصدر: " + (t or u)) if voice else ("\nالمصدر: " + (t or u) + " — " + u)
-        if not re.search(r"(20\d\d|بتاريخ|\d{1,2}/\d{1,2})", out.split("\nالمصدر:")[0]):
-            out += "\nتاريخ المصدر: مش مذكور"
+        # تاريخ المصدر: بنعرضه بس لما نلاقي تاريخ حقيقى (فى الرد أو عنوان المصدر أو اللينك أو المقتطف)
+        _snip = ""
         try:
-            _pn = _b.price_note(out)
+            for _h in list(getattr(_b, "LAST_SNIPS", []) or []):
+                if str(_h[1]) == str(u):
+                    _snip = str(_h[0] or "") + " " + str(_h[2] or "")
+                    break
+        except Exception:
+            _snip = ""
+        try:
+            _d = _b.date_from(out.split("\nالمصدر:")[0], t or "", u, _snip)
+        except Exception:
+            _d = ""
+        if _d:
+            out += "\nتاريخ المصدر: " + _d
+        try:
+            _pn = _b.price_note(out, text)
         except Exception:
             _pn = ""
         if _pn:

@@ -867,23 +867,108 @@ def _prices(txt):
     return out
 
 
-def price_note(ans):
-    """لو مصدر تانى فى نفس البحث قال سعر مختلف بأكتر من 20%: سطر واحد بيوضح الفرق."""
+_MONTHS_AR = {"يناير": 1, "فبراير": 2, "مارس": 3, "أبريل": 4, "ابريل": 4, "مايو": 5, "يونيو": 6,
+              "يوليو": 7, "أغسطس": 8, "اغسطس": 8, "سبتمبر": 9, "أكتوبر": 10, "اكتوبر": 10,
+              "نوفمبر": 11, "ديسمبر": 12}
+
+
+def date_from(*texts):
+    """أول تاريخ حقيقى فى النصوص أو اللينكات: 'DD/MM/YYYY' أو 'MM/YYYY'، وفاضى لو مفيش."""
+    blob = " ".join(str(t or "") for t in texts)
+    if not blob.strip():
+        return ""
+    m = re.search(r"(20\d\d)[-/](\d{1,2})[-/](\d{1,2})", blob)
+    if m:
+        mo, d = int(m.group(2)), int(m.group(3))
+        if 1 <= mo <= 12 and 1 <= d <= 31:
+            return "%02d/%02d/%s" % (d, mo, m.group(1))
+    m = re.search(r"(\d{1,2})/(\d{1,2})/(20\d\d)", blob)
+    if m:
+        d, mo = int(m.group(1)), int(m.group(2))
+        if 1 <= mo <= 12 and 1 <= d <= 31:
+            return "%02d/%02d/%s" % (mo, d, m.group(3))
+    for name, num in _MONTHS_AR.items():
+        m = re.search(name + r"\s*(20\d\d)", blob)
+        if m:
+            return "%02d/%s" % (num, m.group(1))
+    return ""
+
+
+def _store_of(url):
+    m = re.match(r"https?://(?:www\.)?([^/]+)", str(url or ""))
+    return (m.group(1) if m else "").strip()
+
+
+_STOP_Q = {"سعر", "كام", "بكام", "النهارده", "النهاردة", "اليوم", "مصر", "عايز", "أعرف", "اعرف",
+           "ايه", "إيه", "دلوقتى", "دلوقتي", "منين", "حوالى", "حوالي", "نسخة", "جيجا", "ذاكرته",
+           "النسخه", "النسخة", "سعره", "السعر", "قولى", "قولي", "ممكن", "لو", "سمحت"}
+
+
+def _norm(txt):
+    """توحيد الحروف العربية عشان «آيفون» و«ايفون» و«جيجا» و«جيجا» يتقارنوا."""
+    t = str(txt or "").lower()
+    for a, b in (("أ", "ا"), ("إ", "ا"), ("آ", "ا"), ("ى", "ي"), ("ة", "ه"), ("ؤ", "و"), ("ئ", "ي")):
+        t = t.replace(a, b)
+    return t
+
+
+def _q_tokens(q):
+    """كلمات السؤال المميزة + الأرقام (سعة/موديل) — عشان نقارن نفس المنتج بس."""
+    ql = re.sub(r"[^\w\s\u0600-\u06FF]", " ", _norm(q))
+    for ch in ("؟", "،", "؛", "٪", "ـ"):
+        ql = ql.replace(ch, " ")
+    words = [t for t in ql.split() if len(t) >= 3 and t not in _STOP_Q and not t.isdigit()]
+    nums = [t for t in ql.split() if t.isdigit() and len(t) >= 2]
+    return words, nums
+
+
+def price_note(ans, query=""):
+    """سطر مقارنة سعر بس لما يكون نفس المنتج ونفس السعة ومصدر بتاريخ قريب ومعاه اسم المتجر.
+    غير كده بيرجع فاضى — سعر واحد بمصدره أصدق من رقمين متضاربين."""
     p = _prices(ans)
     if not p:
         return ""
     base = p[0]
     if base <= 0:
         return ""
+    words, nums = _q_tokens(query)
+    if not words:
+        return ""
+    base_date = date_from(ans)
     for h in list(LAST_SNIPS)[:6]:
         try:
-            title, snip = h[0], h[2]
+            title, link, snip = h[0], h[1], h[2]
         except Exception:
             continue
+        blob = _norm(str(title or "") + " " + str(snip or ""))
+        if not all(n in blob for n in nums):
+            continue
+        if sum(1 for w in words if w in blob) < min(2, len(words)):
+            continue
+        d = date_from(title, snip, link)
+        if not d or (base_date and d != base_date and len(d) == 10 and len(base_date) == 10):
+            pass
+        if not d:
+            continue
+        if len(d) == 10:
+            try:
+                dd, mm, yy = [int(x) for x in d.split("/")]
+                age = (time.time() - time.mktime((yy, mm, dd, 12, 0, 0, 0, 0, -1))) / 86400
+                if age > 150 or age < -2:
+                    continue
+            except Exception:
+                pass
+        store = _store_of(link)
+        if not store:
+            continue
         for q in _prices(str(title or "") + " " + str(snip or "")):
-            if abs(q - base) / base > 0.20:
-                return ("فيه مصدر تاني بيقول " + "{:,.0f}".format(q) +
-                        " — الأسعار بتختلف، أكد قبل ما تحجز")
+            if q == base:
+                continue
+            if not (base * 0.5 <= q <= base * 2.0):
+                continue
+            diff = round(abs(q - base) / base * 100)
+            return ("نفس المنتج عند " + store + " بتاريخ " + d + ": " + "{:,.0f}".format(q)
+                    + " (فرق " + str(diff) + "%) — أكد السعر قبل ما تحجز")
     return ""
 
 
