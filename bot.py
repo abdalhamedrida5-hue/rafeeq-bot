@@ -867,23 +867,53 @@ def _prices(txt):
     return out
 
 
-def price_note(ans):
-    """لو مصدر تانى فى نفس البحث قال سعر مختلف بأكتر من 20%: سطر واحد بيوضح الفرق."""
+def price_note(ans, query=""):
+    """سطر مقارنة سعر بس لما يكون نفس المنتج ونفس السعة ومصدر بتاريخ قريب ومعاه اسم المتجر.
+    غير كده بيرجع فاضى — سعر واحد بمصدره أصدق من رقمين متضاربين."""
     p = _prices(ans)
     if not p:
         return ""
     base = p[0]
     if base <= 0:
         return ""
+    words, nums = _q_tokens(query)
+    if not words:
+        return ""
+    base_date = date_from(ans)
     for h in list(LAST_SNIPS)[:6]:
         try:
-            title, snip = h[0], h[2]
+            title, link, snip = h[0], h[1], h[2]
         except Exception:
             continue
+        blob = _norm(str(title or "") + " " + str(snip or ""))
+        if not all(n in blob for n in nums):
+            continue
+        if sum(1 for w in words if w in blob) < min(2, len(words)):
+            continue
+        d = date_from(title, snip, link)
+        if not d or (base_date and d != base_date and len(d) == 10 and len(base_date) == 10):
+            pass
+        if not d:
+            continue
+        if len(d) == 10:
+            try:
+                dd, mm, yy = [int(x) for x in d.split("/")]
+                age = (time.time() - time.mktime((yy, mm, dd, 12, 0, 0, 0, 0, -1))) / 86400
+                if age > 150 or age < -2:
+                    continue
+            except Exception:
+                pass
+        store = _store_of(link)
+        if not store:
+            continue
         for q in _prices(str(title or "") + " " + str(snip or "")):
-            if abs(q - base) / base > 0.20:
-                return ("فيه مصدر تاني بيقول " + "{:,.0f}".format(q) +
-                        " — الأسعار بتختلف، أكد قبل ما تحجز")
+            if q == base:
+                continue
+            if not (base * 0.5 <= q <= base * 2.0):
+                continue
+            diff = round(abs(q - base) / base * 100)
+            return ("نفس المنتج عند " + store + " بتاريخ " + d + ": " + "{:,.0f}".format(q)
+                    + " (فرق " + str(diff) + "%) — أكد السعر قبل ما تحجز")
     return ""
 
 
