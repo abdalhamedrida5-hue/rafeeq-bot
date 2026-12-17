@@ -611,7 +611,10 @@ def trial_locked(u):
     return trial_state(u)[0]
 
 
-def trial_message():
+def trial_message(user=None):
+    if user and (user.get("kind") or "business") == "personal":
+        return ("خلصت أيام الاستخدام المجاني (" + str(TRIAL_DAYS) + " أيام). الحساب الشخصي مفيش عليه باقات ولا أكواد، "
+                "ومحادثاتك محفوظة ومكانها.")
     return ("التجربة المجانية (" + str(TRIAL_DAYS) + " أيام) خلصت. عشان تكمل مع رفيق اشترك من صفحة المتجر: " + STORE_URL)
 
 
@@ -1216,8 +1219,15 @@ def make_file(tool, form):
         return fn, mime, data
     raise ValueError("أداة غير معروفة")
 
-def locked_workarea():
-    """بديل الشات والأدوات بعد ما التجربة تخلص — رسالة واضحة ولينك المتجر."""
+def locked_workarea(user=None):
+    """بديل الشات والأدوات بعد ما التجربة تخلص — رسالة واضحة ولينك المتجر (للنشاط بس)."""
+    if user and (user.get("kind") or "business") == "personal":
+        return """
+<div class="card" style="border-color:#9e6a03;background:#2d2100">
+  <h2>الاستخدام المجاني خلص</h2>
+  <p>""" + trial_message(user) + """</p>
+</div>
+"""
     return """
 <div class="card" style="border-color:#9e6a03;background:#2d2100">
   <h2>التجربة المجانية خلصت</h2>
@@ -1874,6 +1884,16 @@ __PLANBOX__
     """ + admin_link + """
     <p><a href="/app/send">إرسال إيميل / واتساب</a></p>
   </div>
+__REDEEMCARD__
+</div>
+
+__PWCARD__
+__WORKAREA__
+"""
+    locked, days_left = trial_state(user)
+    is_locked = trial_locked(user)
+    _personal = (user.get("kind") or "business") == "personal"
+    redeem = "" if _personal else """
   <div class="card">
     <h2>تفعيل كود</h2>
     <p class="muted">اكتب الكود اللي اشتريته من المحل.</p>
@@ -1882,16 +1902,15 @@ __PLANBOX__
       <input name="code" placeholder="RFQ-XXXX-XXXX" autocomplete="off" required>
       <button class="btn blue" style="margin-top:10px">فعّل</button>
     </form>
-  </div>
-</div>
-
-__PWCARD__
-__WORKAREA__
-"""
-    locked, days_left = trial_state(user)
-    is_locked = trial_locked(user)
-    if is_locked:
+  </div>"""
+    if is_locked and not _personal:
         planbox = ""
+    elif _personal:
+        planbox = ('<div class="card" style="border-color:#1f6feb;background:#0d1b2a">'
+                   '<h3>حسابك مجاني</h3>'
+                   '<p class="muted" style="margin:6px 0">من غير باقات ولا أكواد. عندك '
+                   + str(TRIAL_DAYS) + ' أيام من يوم التسجيل، فاضل لك <b>' + str(max(0, days_left)) + ' يوم</b>.</p>'
+                   '<p class="muted" style="margin:6px 0">وبتاخد 10 رسائل وملف واحد في اليوم.</p></div>')
     elif user["plan"] == "free":
         planbox = ('<div class="card" style="border-color:#1f6feb;background:#0d1b2a">'
                    '<h3>التجربة المجانية شغالة — فاضل لك ' + str(days_left) + ' يوم</h3>'
@@ -1906,9 +1925,10 @@ __WORKAREA__
                    '<h3>اشتراكك شغال</h3><p class="muted" style="margin:6px 0">خطة ' + html.escape(plan_ar) +
                    ' لحد ' + html.escape(exp) + ' — 200 رسالة و100 ملف في اليوم.</p></div>')
     body = body.replace("__PLANBOX__", planbox)
+    body = body.replace("__REDEEMCARD__", redeem)
     body = body.replace("__PWCARD__", pwcard)
     if is_locked:
-        body = body.replace("__WORKAREA__", locked_workarea())
+        body = body.replace("__WORKAREA__", locked_workarea(user))
     else:
         body = body.replace("__WORKAREA__", workarea_html(user))
         body = body.replace("__TOOLS__", tools_card(user, tok or csrf_token()))
@@ -3073,7 +3093,7 @@ def voice_gate(u, text):
     """نفس بوابات الرد النصي — بترجع dict لو الرد واقف، أو None لو ماشي."""
     if trial_locked(u):
         log_event(u["id"], "trial_locked", "voice")
-        return {"reply": trial_message(), "locked": True}
+        return {"reply": trial_message(u), "locked": True}
     if not owner_only(u) and _code_request(text):
         audit_denied(u["email"], "chat_code_request", text[:80])
         return {"reply": "الحاجة دي لصاحب النشاط بس."}
@@ -4151,7 +4171,7 @@ def chat_answer(u, text, mode="text"):
     """مسار الرد الموحّد للنص والصوت: نفس حد التجربة، نفس حارس الأوامر، نفس السياق."""
     if trial_locked(u):
         log_event(u["id"], "trial_locked", "chat")
-        return {"reply": trial_message(), "locked": True}
+        return {"reply": trial_message(u), "locked": True}
     if not owner_only(u) and _code_request(text):
         audit_denied(u["email"], "chat_code_request", text[:80])
         return {"reply": "الحاجة دي لصاحب النشاط بس."}
