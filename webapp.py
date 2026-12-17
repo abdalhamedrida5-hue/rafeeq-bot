@@ -4300,6 +4300,9 @@ def _handle(h, method, path, raw):
                 _respond(h, 400, page("دخول", '<div class="card" style="border-color:#9e6a03;background:#2d2100"><b>اكتب اسم، وإيميل صحيح، وباسورد 8 حروف على الأقل.</b></div><p><a class="btn" href="/">رجوع</a></p>'))
                 return True
             if q1("SELECT id FROM users WHERE lower(email)=%s", (email,)):
+                _respond(h, 400, page("دخول", '<div class="card" style="border-color:#9e6a03;background:#2d2100"><b>الإيميل ده مسجل عندنا بالفعل. لو سجلت بجوجل: دخل بجوجل وبعدين حط باسورد من لوحتك (نفس الحساب، مش حساب جديد). لو عندك باسورد: سجّل دخول.</b></div><p><a class="btn" href="/">رجوع</a></p>'))
+                return True
+            kind = (form.get("kind") or js.get("kind") or "business").strip().lower()
             if kind not in ("business", "personal"):
                 kind = "business"
             try:
