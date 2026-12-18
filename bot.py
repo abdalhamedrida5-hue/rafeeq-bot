@@ -632,7 +632,13 @@ def kb_block(text):
 
 def with_kb(system, text):
     kb = kb_block(text)
-    return (system + KB_NOTE + kb + KB_RULES) if kb else system
+    out = (system + KB_NOTE + kb + KB_RULES) if kb else system
+    # لو العميل بعت رقم الإيمي بنفسه: نخليها ملاحظة إلزامية بدل ما نعتمد على الموديل يفتكر
+    _imei = re.search(r"(?<!\d)(\d{15})(?!\d)", str(text or ""))
+    if _imei:
+        out += ("\nملاحظة إلزامية: العميل كتب رقم الإيمي في رسالته (" + _imei.group(1)
+                + ") — يبقى متطلبوش تاني خالص. اطلب بس إثبات الملكية: كرتونة أو فاتورة + اسم صاحب الجهاز.")
+    return out
 
 
 
