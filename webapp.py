@@ -3878,6 +3878,17 @@ def chat_text_stream(h, u, text):
             said.append(r)
             _nd(h, {"t": "delta", "text": r})
         if not said:
+            try:
+                import bot as _ib0
+            except Exception:
+                _ib0 = None
+            if _ib0 is not None and _ib0.imei_in(text):
+                _full = clean_reply(_ib0.strip_imei_ask(
+                    _ib0.ask_once(chat_system_kb(u, "text", text), text, 0.4, 700) or "", text))
+                if _full:
+                    said.append(_full)
+                    _nd(h, {"t": "delta", "text": _full})
+        if not said:
             held = ""
             opened = False
             try:
