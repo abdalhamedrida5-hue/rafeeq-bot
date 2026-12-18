@@ -630,6 +630,33 @@ def kb_block(text):
         return ""
 
 
+IMEI_RE = re.compile(r"(?<!\d)(\d{15})(?!\d)")
+_IMEI_WORD = re.compile(r"(الإيمي|الايمي|إيمي|ايمي|IMEI)")
+_IMEI_ASK = re.compile(r"(ابعت|محتاج|هات|اكتب|طلّع|طلعه|اديني|وريني|حدد|قولى|قولي|أكد|اكد)")
+
+
+def imei_in(text):
+    """رقم الإيمي (١٥ رقم) لو العميل بعته بنفسه."""
+    m = IMEI_RE.search(str(text or ""))
+    return m.group(1) if m else ""
+
+
+def strip_imei_ask(reply, user_text):
+    """لو العميل بعت الإيمي والرد لسه بيطلبه: نشيل جملة الطلب بس ونحط بدالها سطر واحد.
+    أي حاجة تانية في الرد بتفضل زي ما هي."""
+    if not imei_in(user_text) or not reply or not _IMEI_WORD.search(reply):
+        return reply
+    parts = re.split(r"(?<=[.؟!\n])", reply)
+    out, done = [], False
+    for p in parts:
+        if (not done) and p.strip() and _IMEI_WORD.search(p) and _IMEI_ASK.search(p):
+            out.append("تمام، الإيمي وصل — محتاج بس إثبات الملكية.\n")
+            done = True
+            continue
+        out.append(p)
+    return "".join(out) if done else reply
+
+
 def with_kb(system, text):
     kb = kb_block(text)
     out = (system + KB_NOTE + kb + KB_RULES) if kb else system
