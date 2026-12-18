@@ -3880,10 +3880,20 @@ def chat_text_stream(h, u, text):
         if not said:
             held = ""
             opened = False
+            try:
+                import bot as _ib
+                _imei_buf = bool(_ib.imei_in(text))
+            except Exception:
+                _ib = None
+                _imei_buf = False
+            _buf = []
             for delta in ask_stream(chat_system_kb(u, "text", text), text, 0.4, 700, chat_hist(u["id"])):
                 if not delta:
                     continue
                 said.append(delta)
+                if _imei_buf:
+                    _buf.append(delta)
+                    continue
                 if opened:
                     _nd(h, {"t": "delta", "text": delta})
                     continue
@@ -3892,7 +3902,17 @@ def chat_text_stream(h, u, text):
                     continue
                 opened = True
                 _nd(h, {"t": "delta", "text": clean_reply(held)})
-            if not opened and held.strip():
+            if _imei_buf:
+                _raw = "".join(_buf)
+                if _ib is not None:
+                    try:
+                        _raw = _ib.strip_imei_ask(_raw, text)
+                    except Exception:
+                        pass
+                _txt = clean_reply(_raw)
+                said[:] = [_txt]
+                _nd(h, {"t": "delta", "text": _txt})
+            elif not opened and held.strip():
                 _nd(h, {"t": "delta", "text": clean_reply(held)})
     except Exception as e:
         print("text stream error", type(e).__name__, str(e)[:120], flush=True)
@@ -4875,6 +4895,11 @@ def _handle(h, method, path, raw):
             except Exception:
                 pass
         reply = clean_reply(ask_image(u, text, mime, b64) or "") or "مش قادر أشوف الصورة دلوقتي. جرب تبعتها تاني."
+        try:
+            import bot as _bb
+            reply = _bb.strip_imei_ask(reply, text)
+        except Exception:
+            pass
         try:
             q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'user',%s)",
               (u["id"], ("[صورة] " + text)[:500]))
