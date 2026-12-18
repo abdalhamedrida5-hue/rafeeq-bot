@@ -114,6 +114,7 @@ RULES = LANG_RULES + CONFIDENTIAL_RULES + """## قواعد الكلام
 - لو حد طلب حاجة النشاط مش بيعملها، قول إنها مش متاحة دلوقتي بدل ما توعد بيها.
 - ماتطلبش بيانات حساسة زي باسورد أو كارت أو أكواد.
 - قاعدة الملكية (إلزامية): لو الطلب إن رفيق يعمل شغل على جهاز معيّن (تفليش، فتح قفل، تصليح، باك أب، تشخيص) أو يمشي العميل خطوة بخطوة على جهازه، أول رد بيطلب رقم الإيمي (IMEI) وإثبات ملكية (صورة الكرتونة أو الفاتورة + اسم صاحب الجهاز)، ومفيش شغل بيبدأ قبل كده. ممنوع تقول إن الإثبات مش محتاج.
+- لو العميل كتب رقم الإيمي في رسالته (١٥ رقم)، خده منه ومتطلبوش تاني: اطلب بس إثبات الملكية (كرتونة أو فاتورة + اسم صاحب الجهاز). ومتعيدش طلب أي حاجة العميل بعتها أصلاً.
 - السؤال العام زي «إزاي أعمل باك أب للموبايل؟» من غير جهاز معيّن سؤال تقني عادي: جاوبه بالخطوات من غير طلب إثبات. وجملة «الحاجة دي لصاحب النشاط بس» ممنوعة جوه أي رد تقني.
 - ردود الصوت: أول جملة قصيرة (٥-٧ كلمات) عشان الصوت يبدأ بسرعة، وممنوع «هههه» أو «ههههه» في الرد الصوتي، وممنوع استعجال زي «ابعتهم فوراً»، ولو جنس اللي بيكلمك مش معروف خاطبه بصيغة المذكر.
 - ماتكشفش أي تفاصيل شخصية عن {owner} (رقم موبايل، آيدي تليجرام، إيميل شخصي، أو أي تفاصيل عن حسابات تانية).
@@ -989,6 +990,7 @@ GROQ_KEY = (os.environ.get("GROQ_API_KEY") or "").strip()
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODELS = [m.strip() for m in (os.environ.get("GROQ_MODEL") or "openai/gpt-oss-20b,openai/gpt-oss-120b").split(",") if m.strip()]
 GROQ_TIMEOUT = 12
+GROQ_BUDGET = 15  # أقصى وقت لكل مرحلة Groq (كل الموديلات مع بعض) قبل ما ننزل لـGemini
 GROQ_EFFORT = (os.environ.get("GROQ_EFFORT") or "").strip()  # low/medium/high لموديلات gpt-oss (اختياري)
 # Cloudflare ورا api.groq.com بيرفض UA بتاع urllib (error code 1010)، فبنبعت UA عادي
 GROQ_UA = (os.environ.get("GROQ_UA") or "").strip() or (
@@ -1097,10 +1099,16 @@ def groq_once(system, prompt, temperature=0.4, max_tokens=700, timeout=GROQ_TIME
     """نداء واحد على Groq (OpenAI-compatible). بيرجع النص أو None لو فشل كله."""
     if not GROQ_KEY:
         return None
+    _dl = time.time() + GROQ_BUDGET
     for model in GROQ_MODELS:
+        _left = _dl - time.time()
+        if _left < 1.5:
+            print("groq once budget out", model, flush=True)
+            break
         try:
             with urllib.request.urlopen(_groq_req(model, system, [{"role": "user", "content": prompt}],
-                                                  temperature, max_tokens, False), timeout=timeout) as r:
+                                                  temperature, max_tokens, False),
+                                        timeout=max(1.5, min(timeout, _left))) as r:
                 d = json.loads(r.read().decode("utf-8", "replace"))
             txt = _strip_think((((d.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip())
             if len(txt) > 1:
@@ -1123,10 +1131,15 @@ def groq_stream(system, prompt, history=None, temperature=0.4, max_tokens=700, t
             msgs.append({"role": "assistant" if h.get("role") == "model" else "user", "content": txt})
     msgs.append({"role": "user", "content": prompt})
     last = None
+    _dl = time.time() + GROQ_BUDGET
     for model in GROQ_MODELS:
+        _left = _dl - time.time()
+        if _left < 1.5:
+            print("groq stream budget out", model, flush=True)
+            break
         try:
             with urllib.request.urlopen(_groq_req(model, system, msgs, temperature, max_tokens, True),
-                                        timeout=timeout) as r:
+                                        timeout=max(1.5, min(timeout, _left))) as r:
                 _feed, _tail = _think_feed()
                 for line in r:
                     line = line.decode("utf-8", "replace").strip()
