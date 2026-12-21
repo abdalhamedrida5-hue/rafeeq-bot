@@ -4367,6 +4367,28 @@ def _handle(h, method, path, raw):
         _respond(h, 200, landing(current_user(h), tok), set_cookies=[_cookie(CSRF, tok, 86400, http_only=False)])
         return True
 
+    if method == "GET" and path == "/demo":
+        import zaya as _z
+        _respond(h, 200, _z.render(csrf_token()))
+        return True
+
+    if method == "POST" and path == "/demo":
+        import zaya as _z
+        try:
+            import bot as _zb
+
+            def _notify(txt, _ids=list(getattr(_zb, "OWNER_IDS", []) or [])):
+                for _i in _ids:
+                    try:
+                        _zb.send(_i, txt)
+                    except Exception:
+                        pass
+        except Exception:
+            _notify = None
+        _ok = _z.save(form or js or {}, db_q=q, notify=_notify)
+        _respond(h, 200, _z.render(csrf_token(), ok=_ok))
+        return True
+
     if method == "GET" and path == "/privacy":
         _respond(h, 200, privacy_page(current_user(h)))
         return True
