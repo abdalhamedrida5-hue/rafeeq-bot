@@ -147,7 +147,13 @@ def store_get(key):
         with urllib.request.urlopen(req, timeout=15) as r:
             return json.loads(r.read()).get("result")
     except Exception as e:
-        print("store get error", type(e).__name__, flush=True)
+        _c = getattr(e, "code", "")
+        _b = ""
+        try:
+            _b = e.read().decode("utf-8", "replace")[:160]
+        except Exception:
+            pass
+        print("store get error", type(e).__name__, _c, _b, flush=True)
         return None
 
 def store_cmd(cmds):
@@ -163,7 +169,13 @@ def store_cmd(cmds):
             return [(x or {}).get("result") for x in data]
         return None
     except Exception as e:
-        print("store pipeline error", type(e).__name__, flush=True)
+        _c = getattr(e, "code", "")
+        _b = ""
+        try:
+            _b = e.read().decode("utf-8", "replace")[:160]
+        except Exception:
+            pass
+        print("store pipeline error", type(e).__name__, _c, _b, flush=True)
         return None
 
 
