@@ -3897,8 +3897,13 @@ def chat_text_stream(h, u, text):
             except Exception:
                 _ib = None
                 _imei_buf = False
+            _hist = chat_hist(u["id"])
+            try:
+                q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'user',%s)", (u["id"], text))
+            except Exception:
+                pass
             _buf = []
-            for delta in ask_stream(chat_system_kb(u, "text", text), text, 0.4, 700, chat_hist(u["id"])):
+            for delta in ask_stream(chat_system_kb(u, "text", text), text, 0.4, 700, _hist):
                 if not delta:
                     continue
                 said.append(delta)
@@ -3934,7 +3939,6 @@ def chat_text_stream(h, u, text):
     if reply:
         def _persist(uid=u["id"], t=text, r=reply):
             try:
-                q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'user',%s)", (uid, t))
                 q("INSERT INTO chat_messages (user_id,role,body) VALUES (%s,'assistant',%s)", (uid, r))
             except Exception:
                 pass
