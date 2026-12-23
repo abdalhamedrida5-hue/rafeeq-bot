@@ -3259,7 +3259,7 @@ def voice_stream(h, u, js, gender):
     text_q = _queue.Queue()
 
     _tw = time.time()
-    _web = _web_answer(text, voice=True) if _needs_web(text) else ""
+    _web = _web_answer(text, voice=True) if (_needs_web(text) and not _is_smalltalk(text)) else ""
     print("TIMING voice stt", stt_ms, "gate+web", int((time.time() - _tw) * 1000), flush=True)
 
     def _pump():
@@ -3872,7 +3872,7 @@ def chat_text_stream(h, u, text):
             _needs_draw = True
         else:
             _needs_draw = False
-        if not _needs_draw and _needs_web(text):
+        if not _needs_draw and _needs_web(text) and not _is_smalltalk(text):
             r = _web_answer(text)
             if not r:
                 r = "مش لاقى معلومة مؤكدة عن ده دلوقتى، ومش هقولك حاجة من الذاكرة. جرب تسألني كمان شوية أو ابعتلى لينك تثق فيه."
@@ -4282,6 +4282,22 @@ _HARM_WORDS = ("اهلا", "أهلا", "هاي", "hello", "hi ", "صباح", "م
                "اخبارك", "أخبارك", "شكرا", "شكراً", "thanks", "thank you", "تمام", "سلام")
 
 
+_SMALLTALK = ("ازيك", "إزيك", "عامل ايه", "عامل إيه", "اخبارك", "أخبارك", "اهلا", "أهلا", "هاي", "hello",
+              "صباح الخير", "مساء الخير", "شكرا", "شكراً", "thanks", "thank you", "تمام", "سلام")
+
+
+def _is_smalltalk(text):
+    """تحية/مجاملة قصيرة: متروحش للبحث على النت."""
+    s = (text or "").strip().lower()
+    if not s or len(s) > 40:
+        return False
+    if any(ch.isdigit() for ch in s):
+        return False
+    if any(k in s for k in ("سعر", "بكام", "دولار", "جنيه", "خبر", "اخبار العالم", "نتيجة", "مباراة")):
+        return False
+    return any(k in s for k in _SMALLTALK)
+
+
 def _plain_refusal(t):
     s = (t or "").strip()
     return any(m in s for m in _REFUSE_WORDS)
@@ -4331,7 +4347,7 @@ def chat_answer(u, text, mode="text"):
     _tc = time.time()
     try:
         reply = link_reply(u, text) or ""
-        if not reply and _needs_web(text):
+        if not reply and _needs_web(text) and not _is_smalltalk(text):
             reply = _web_answer(text, voice=(mode == "voice"))
             print("TIMING web_answer", round(time.time() - _tc, 2), flush=True)
         if not reply and _needs_web(text):

@@ -749,6 +749,21 @@ GREET_WORDS = ("اهلا", "أهلا", "هاي", "hello", "hi ", "صباح", "م
                "اخبارك", "أخبارك", "شكرا", "شكراً", "thanks", "thank you", "تمام", "سلام")
 
 
+_SMALLTALK_W = ("ازيك", "إزيك", "عامل ايه", "عامل إيه", "اخبارك", "أخبارك", "اهلا", "أهلا", "هاي", "hello",
+                "صباح الخير", "مساء الخير", "شكرا", "شكراً", "thanks", "thank you", "تمام", "سلام")
+
+
+def is_smalltalk(text):
+    s = (text or "").strip().lower()
+    if not s or len(s) > 40:
+        return False
+    if any(ch.isdigit() for ch in s):
+        return False
+    if any(k in s for k in ("سعر", "بكام", "دولار", "جنيه", "خبر", "نتيجة", "مباراة")):
+        return False
+    return any(k in s for k in _SMALLTALK_W)
+
+
 def is_refusal(t):
     s = (t or "").strip()
     return any(m in s for m in REFUSAL_MARKERS)
