@@ -3514,6 +3514,8 @@ def make_client(form):
     facts = (form.get("facts", [""])[0] or "").strip()[:4000]
     style = (form.get("style", [""])[0] or "").strip()[:200]
     esc = (form.get("escalate_to", [""])[0] or "").strip()[:30]
+    email = (form.get("email", [""])[0] or "").strip()[:120]
+    phone = (form.get("phone", [""])[0] or "").strip()[:30]
     if not name or not owner_name or len(facts) < 20:
         return None, "لازم اسم النشاط واسمك ووصف لنشاطك."
     code = secrets.token_hex(4)
@@ -3522,6 +3524,8 @@ def make_client(form):
         "owner_name": owner_name,
         "facts": facts,
         "style": style,
+        "email": email,
+        "phone": phone,
         "widget_key": secrets.token_urlsafe(18),
         "escalate_to": (re.sub(r"[^0-9]", "", esc) if re.match(r"^[1-9][0-9]{5,15}$", re.sub(r"[^0-9]", "", esc)) else ""),
         "start_message": "أهلاً بيك 👋 أنا رفيق، مساعد " + owner_name + " في " + name + ". اسألني عن أي حاجة عن " + name + " وأنا أرد عليك.",
@@ -5540,19 +5544,39 @@ class H(BaseHTTPRequestHandler):
             except Exception as _e:
                 print("webapp POST err", type(_e).__name__, str(_e)[:120], flush=True)
         if path == "/register":
-            ip = self.client_address[0] if self.client_address else "?"
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            wants_json = (qs.get("format") or [""])[0].lower() == "json"
+            # الواجهة (صفحة اللاندنج) بتبعت IP الزائر في الهيدر ده، فحد المعدل بيتحسب للزائر مش للسيرفر
+            ip = (self.headers.get("X-Rafeeq-Client-IP") or "").strip()[:45]
+            if not ip:
+                ip = self.client_address[0] if self.client_address else "?"
             if not ip_allow(ip, "reg", 3, 3600):
-                self._send(429, "<html dir=rtl><body style='font-family:sans-serif;background:#0d1117;color:#e6edf3;padding:24px'>"
-                                "محاولات تسجيل كتير من الشبكة دي. جرب تاني بعد ساعة.</body></html>")
+                if wants_json:
+                    self._send(429, json.dumps({"ok": False, "error": "rate_limited",
+                                                "message": "محاولات تسجيل كتير من الشبكة دي. جرب تاني بعد ساعة."}, ensure_ascii=False),
+                               "application/json; charset=utf-8")
+                else:
+                    self._send(429, "<html dir=rtl><body style='font-family:sans-serif;background:#0d1117;color:#e6edf3;padding:24px'>"
+                                    "محاولات تسجيل كتير من الشبكة دي. جرب تاني بعد ساعة.</body></html>")
                 return
             form = urllib.parse.parse_qs(raw.decode("utf-8", "replace"))
             code, client, err = register(form)
             if err:
-                self._send(400, "<html dir=rtl><body style='font-family:sans-serif;background:#0d1117;color:#e6edf3;padding:24px'>"
-                                + html.escape(err) + "<br><br><a style='color:#58a6ff' href='/register'>ارجع للفورم</a></body></html>")
+                if wants_json:
+                    self._send(400, json.dumps({"ok": False, "error": "invalid", "message": err}, ensure_ascii=False),
+                               "application/json; charset=utf-8")
+                else:
+                    self._send(400, "<html dir=rtl><body style='font-family:sans-serif;background:#0d1117;color:#e6edf3;padding:24px'>"
+                                    + html.escape(err) + "<br><br><a style='color:#58a6ff' href='/register'>ارجع للفورم</a></body></html>")
                 return
             link = "https://t.me/" + BOT_USERNAME + "?start=" + code
             snippet = widget_snippet(code, client)
+            if wants_json:
+                self._send(200, json.dumps({"ok": True, "code": code, "name": client["name"],
+                                            "link": link, "widget_key": client.get("widget_key", ""),
+                                            "snippet": snippet, "status": client.get("status", "")}, ensure_ascii=False),
+                           "application/json; charset=utf-8")
+                return
             page = (RESULT_PAGE.replace("__NAME__", html.escape(client["name"]))
                     .replace("__CODE__", code)
                     .replace("__LINK__", html.escape(link))
