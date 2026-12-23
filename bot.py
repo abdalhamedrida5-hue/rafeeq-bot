@@ -482,9 +482,28 @@ def is_approved(c):
 
 PENDING_MSG = "النشاط ده لسه تحت المراجعة، ورفيق هيبدأ يرد على عملاء النشاط أول ما يتفعّل. شكرًا لصبرك 🙏"
 
+CLIENT_TTL = 30
+_CACHE = {}
+
+
 def get_client(code):
     if code in CLIENTS:
         return CLIENTS[code]
+    now = time.time()
+    hit = _CACHE.get(code)
+    if hit and now - hit[0] < CLIENT_TTL:
+        return hit[1]
+    if store_ready():
+        raw = store_get("rafeeq:client:" + code)
+        if raw:
+            try:
+                c = json.loads(raw)
+                c["code"] = code
+                DYNAMIC[code] = c
+                _CACHE[code] = (now, c)
+                return c
+            except Exception:
+                pass
     return DYNAMIC.get(code)
 
 def all_clients():
@@ -497,6 +516,16 @@ def client_by_widget(wkey):
     """الودجت بيدخل بمفتاح خاص مش بكود النشاط (الكود الافتراضي سهل التخمين)."""
     if not wkey:
         return None, None
+    if store_ready():
+        code = store_get("rafeeq:widget:" + wkey)
+        if code:
+            c = get_client(code)
+            if c and c.get("widget_key") == wkey:
+                return code, c
+    for code, c in all_clients().items():
+        if c.get("widget_key") and c["widget_key"] == wkey:
+            return code, c
+    refresh_dynamic(force=True)
     for code, c in all_clients().items():
         if c.get("widget_key") and c["widget_key"] == wkey:
             return code, c
@@ -507,29 +536,38 @@ def widget_snippet(code, c):
     wk = c.get("widget_key") or ""
     return '<script src="' + PUBLIC_URL + '/widget.js" data-key="' + wk + '" data-api="' + PUBLIC_URL + '"></script>'
 
-def refresh_dynamic():
+def refresh_dynamic(force=False):
     if not store_ready():
         return
-    codes = store_members("rafeeq:clients")
+    codes = store_members("rafeeq:clients") or []
     for code in codes:
-        if code in DYNAMIC:
+        if code in DYNAMIC and not force:
             continue
         raw = store_get("rafeeq:client:" + code)
         if not raw:
+            DYNAMIC.pop(code, None)
+            _CACHE.pop(code, None)
             continue
         try:
             c = json.loads(raw)
             c["code"] = code
             DYNAMIC[code] = c
+            _CACHE[code] = (time.time(), c)
+            wk = c.get("widget_key")
+            if wk:
+                store_set("rafeeq:widget:" + wk, code)
         except Exception:
             print("client parse error", code, flush=True)
     print("dynamic clients", len(DYNAMIC), flush=True)
 
 def save_client(code, client):
     DYNAMIC[code] = client
+    _CACHE[code] = (time.time(), client)
     if store_ready():
         store_set("rafeeq:client:" + code, json.dumps(client, ensure_ascii=False))
         store_sadd("rafeeq:clients", code)
+        if client.get("widget_key"):
+            store_set("rafeeq:widget:" + client["widget_key"], code)
         return True
     try:
         with open("/tmp/rafeeq_clients.json", "w", encoding="utf-8") as f:
