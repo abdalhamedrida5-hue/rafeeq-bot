@@ -5531,14 +5531,492 @@ except Exception as _we:
     print("webapp off:", type(_we).__name__, str(_we)[:120], flush=True)
 
 
+# ---------------- accounts: تسجيل حساب ودخول (شخصي / تجاري) ----------------
+ACCT_TTL = 30 * 86400
+
+ACCT_CSS = """<style>
+*{box-sizing:border-box}
+body{margin:0;background:#FFF8F2;color:#1c1a2e;font-family:Cairo,system-ui,-apple-system,'Segoe UI',Tahoma,sans-serif;line-height:1.7}
+.wrap{max-width:720px;margin:0 auto;padding:22px 16px 60px}
+.brand{display:flex;align-items:center;gap:10px;margin:6px 0 18px;font-weight:900;font-size:20px;color:#b23a0b}
+.brand i{width:32px;height:32px;border-radius:50%;background:linear-gradient(160deg,#9E3309,#b23a0b);color:#fff;display:flex;align-items:center;justify-content:center;font-style:normal;font-size:15px}
+.card{background:#fff;border:1px solid #f2ddcd;border-radius:16px;padding:18px;margin:0 0 16px;box-shadow:0 10px 26px rgba(120,60,20,.07)}
+h1{font-size:23px;margin:0 0 6px;font-weight:900}
+h2{font-size:18px;margin:0 0 12px;font-weight:800}
+p.hint{color:#6b6577;font-size:14px;margin:0 0 16px}
+label{display:block;font-size:14px;font-weight:700;margin:12px 0 6px}
+input,textarea,select{width:100%;border:1px solid #f0d8c8;border-radius:12px;padding:12px 13px;font:inherit;font-size:15px;background:#fff;color:#1c1a2e}
+textarea{min-height:120px;resize:vertical}
+.btn{display:inline-block;width:100%;text-align:center;border:0;border-radius:12px;padding:14px;font:inherit;font-size:16px;font-weight:800;cursor:pointer;background:#2fbf8f;color:#fff;margin-top:16px}
+.btn.alt{background:#fff;color:#1f9c76;border:2px solid #2fbf8f}
+.tabs{display:flex;gap:10px;margin:0 0 8px}
+.tabs a{flex:1;text-align:center;text-decoration:none;padding:12px;border-radius:12px;border:1px solid #f0d8c8;background:#fff;color:#6b6577;font-weight:800}
+.tabs a.on{background:linear-gradient(100deg,#9E3309,#b23a0b);color:#fff;border-color:#b23a0b}
+.err{background:#fff2ee;border:1px solid #f3c9bb;color:#a1330b;border-radius:12px;padding:12px 14px;font-weight:700;font-size:14px;margin:0 0 14px}
+.ok{background:#eefaf5;border:1px solid #b9ead8;color:#1f7a5e;border-radius:12px;padding:12px 14px;font-weight:700;font-size:14px;margin:0 0 14px}
+.kv{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+.kv b{font-size:13px;color:#6b6577;font-weight:700}
+code{background:#FFF8F2;border:1px solid #f2ddcd;border-radius:10px;padding:9px 11px;font-size:12.5px;direction:ltr;text-align:left;word-break:break-all;display:block;font-family:ui-monospace,Menlo,monospace}
+.copy{border:1px solid #2fbf8f;background:#fff;color:#1f9c76;border-radius:10px;padding:8px 12px;font:inherit;font-weight:800;font-size:13px;cursor:pointer}
+.badge{display:inline-block;font-size:12px;font-weight:800;border-radius:999px;padding:3px 10px;background:#fff1e8;color:#b23a0b;border:1px solid #f2ddcd}
+.badge.p{background:#eefaf5;color:#1f7a5e;border-color:#b9ead8}
+details{margin-top:12px;border-top:1px solid #f6e6da;padding-top:10px}
+summary{cursor:pointer;font-weight:800;color:#b23a0b;font-size:14px}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media(max-width:560px){.row2{grid-template-columns:1fr}}
+.foot{text-align:center;color:#8b8496;font-size:12.5px;margin-top:20px}
+.foot a{color:#b23a0b;text-decoration:none}
+</style>"""
+
+
+def acct_norm(x):
+    x = (x or "").strip().lower()
+    if "@" in x:
+        return ("email", x[:120])
+    d = re.sub(r"[^0-9]", "", x)
+    return ("phone", d[:20]) if len(d) >= 6 else (None, None)
+
+
+def acct_hash(pw):
+    salt = secrets.token_hex(8)
+    dk = hashlib.scrypt(pw.encode(), salt=salt.encode(), n=16384, r=8, p=1, dklen=32).hex()
+    return "scrypt$" + salt + "$" + dk
+
+
+def acct_check(pw, stored):
+    try:
+        algo, salt, dk = (stored or "").split("$")
+        if algo != "scrypt":
+            return False
+        calc = hashlib.scrypt(pw.encode(), salt=salt.encode(), n=16384, r=8, p=1, dklen=32).hex()
+        return hmac_compare(calc, dk)
+    except Exception:
+        return False
+
+
+def hmac_compare(a, b):
+    try:
+        import hmac
+        return hmac.compare_digest(a, b)
+    except Exception:
+        return a == b
+
+
+def acct_get(aid):
+    if not aid:
+        return None
+    raw = store_get("rafeeq:account:" + aid)
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except Exception:
+        return None
+
+
+def acct_by_ident(x):
+    kind, val = acct_norm(x)
+    if not kind:
+        return None
+    aid = store_get("rafeeq:acct:%s:%s" % (kind, val))
+    return acct_get(aid) if aid else None
+
+
+def acct_save(a):
+    store_set("rafeeq:account:" + a["id"], json.dumps(a, ensure_ascii=False))
+    if a.get("email"):
+        store_set("rafeeq:acct:email:" + a["email"], a["id"])
+    if a.get("phone"):
+        store_set("rafeeq:acct:phone:" + a["phone"], a["id"])
+    store_sadd("rafeeq:accounts", a["id"])
+    return a
+
+
+def acct_create(email, phone, pw, name, telegram):
+    a = {
+        "id": "acc" + secrets.token_hex(4),
+        "email": email or "",
+        "phone": phone or "",
+        "pw": acct_hash(pw),
+        "name": name or "",
+        "telegram": telegram or "",
+        "created": int(time.time()),
+    }
+    return acct_save(a)
+
+
+def acct_clients(aid):
+    return store_members("rafeeq:acct:%s:clients" % aid) or []
+
+
+def acct_link_client(aid, code):
+    store_sadd("rafeeq:acct:%s:clients" % aid, code)
+
+
+def acct_cookie(handler):
+    raw = handler.headers.get("Cookie") or ""
+    for part in raw.split(";"):
+        k, _, v = part.strip().partition("=")
+        if k == "rf_acct":
+            return v
+    return ""
+
+
+def acct_current(handler):
+    tok = acct_cookie(handler)
+    if not tok:
+        return None
+    raw = store_get("rafeeq:sess:" + tok)
+    if not raw:
+        return None
+    try:
+        s = json.loads(raw)
+    except Exception:
+        return None
+    if time.time() - (s.get("t") or 0) > ACCT_TTL:
+        return None
+    return acct_get(s.get("a"))
+
+
+def acct_start_session(a):
+    tok = secrets.token_urlsafe(24)
+    store_set("rafeeq:sess:" + tok, json.dumps({"a": a["id"], "t": int(time.time())}))
+    return "rf_acct=%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=%d" % (tok, ACCT_TTL)
+
+
+def acct_notify_owner(text):
+    for oid in sorted(OWNER_IDS):
+        try:
+            call(TG + "/sendMessage", {"chat_id": oid, "text": text, "disable_web_page_preview": True})
+        except Exception:
+            pass
+
+
+def acct_page(title, body):
+    return ("<!doctype html><html lang=ar dir=rtl><head><meta charset=utf-8>"
+            "<meta name=viewport content='width=device-width,initial-scale=1'>"
+            "<title>" + html.escape(title) + "</title>" + ACCT_CSS +
+            "</head><body><div class=wrap><div class=brand><i>ر</i>رفيق</div>" + body +
+            "<div class=foot>رفيق · مساعد رقمي للأعمال · <a href='https://rafeeq-5vf.pages.dev/'>الصفحة الرئيسية</a></div>"
+            "</div></body></html>")
+
+
+def acct_signup_page(kind="business", err="", v=None):
+    v = v or {}
+    kind = "personal" if kind == "personal" else "business"
+    is_p = kind == "personal"
+    body = '<div class=card><h1>سجّل حسابك في رفيق</h1>'
+    body += '<p class=hint>اختار النوع الأول، واملأ اللي يخصه بس. هتاخد كودك ولينك البوت وكود الودجت على طول.</p>'
+    body += '<div class=tabs><a class="' + ("" if is_p else "on") + '" href="/signup?kind=business">تجاري</a>'
+    body += '<a class="' + ("on" if is_p else "") + '" href="/signup?kind=personal">شخصي</a></div>'
+    if err:
+        body += '<div class=err>' + html.escape(err) + '</div>'
+    body += '<form method=POST action=/signup>'
+    body += '<input type=hidden name=kind value="' + kind + '">'
+    body += '<label>' + ("اسمك" if is_p else "اسم النشاط") + ' *</label>'
+    body += '<input name=name required maxlength=80 value="' + html.escape(v.get("name", "")) + '" placeholder="' + ("مثال: عبد الحميد" if is_p else "مثال: مطعم النوبارية") + '">'
+    if not is_p:
+        body += '<label>اسمك انت *</label><input name=owner_name required maxlength=60 value="' + html.escape(v.get("owner_name", "")) + '" placeholder="مثال: عبد الحميد">'
+    body += '<label>' + ("كل حاجة عنك" if is_p else "كل حاجة عن نشاطك") + ' *</label>'
+    body += '<textarea name=facts required minlength=20 maxlength=4000 placeholder="' + ("شغلك، خبراتك، أسعارك، مواعيدك، أي حاجة الناس ممكن تسألها عنك. رفيق مش هيقول غير اللي مكتوب هنا." if is_p else "المنتجات أو الخدمات، الأسعار، المواعيد، العنوان، اللينكات… أي حاجة العميل ممكن يسأل عنها. رفيق مش هيقول غير اللي مكتوب هنا.") + '">' + html.escape(v.get("facts", "")) + '</textarea>'
+    body += '<div class=row2><div><label>أسلوب الردود (اختياري)</label><input name=style maxlength=200 value="' + html.escape(v.get("style", "")) + '" placeholder="مثال: عامية مصرية قصيرة"></div>'
+    body += '<div><label>آيدي تليجرام (اختياري)</label><input name=telegram maxlength=30 value="' + html.escape(v.get("telegram", "")) + '" placeholder="من @userinfobot"></div></div>'
+    body += '<div class=row2><div><label>الإيميل *</label><input name=email type=email required maxlength=120 value="' + html.escape(v.get("email", "")) + '"></div>'
+    body += '<div><label>رقم التليفون (اختياري)</label><input name=phone type=tel maxlength=30 value="' + html.escape(v.get("phone", "")) + '"></div></div>'
+    body += '<div class=row2><div><label>باسورد *</label><input name=pw type=password required minlength=6 maxlength=100 autocomplete=new-password></div>'
+    body += '<div><label>تأكيد الباسورد *</label><input name=pw2 type=password required minlength=6 maxlength=100 autocomplete=new-password></div></div>'
+    body += '<button class=btn type=submit>اعمل الحساب</button></form>'
+    body += '<p class=hint style="margin:14px 0 0">عندك حساب؟ <a href="/login" style="color:#b23a0b;font-weight:800">ادخل من هنا</a></p></div>'
+    return acct_page("سجّل حسابك في رفيق", body)
+
+
+def acct_login_page(err="", ok="", ident=""):
+    body = '<div class=card><h1>ادخل على حسابك</h1>'
+    body += '<p class=hint>بإيميلك أو رقم تليفونك والباسورد.</p>'
+    if err:
+        body += '<div class=err>' + html.escape(err) + '</div>'
+    if ok:
+        body += '<div class=ok>' + html.escape(ok) + '</div>'
+    body += '<form method=POST action=/login>'
+    body += '<label>الإيميل أو التليفون</label><input name=ident required value="' + html.escape(ident) + '">'
+    body += '<label>الباسورد</label><input name=pw type=password required autocomplete=current-password>'
+    body += '<button class=btn type=submit>ادخل</button></form>'
+    body += '<p class=hint style="margin:14px 0 0">لسه معندكش حساب؟ <a href="/signup" style="color:#b23a0b;font-weight:800">سجّل من هنا</a> · '
+    body += '<a href="/forgot" style="color:#b23a0b;font-weight:800">نسيت الباسورد؟</a></p></div>'
+    return acct_page("دخول - رفيق", body)
+
+
+def acct_forgot_page(msg="", err=""):
+    body = '<div class=card><h1>نسيت الباسورد</h1>'
+    body += '<p class=hint>اكتب إيميلك أو رقم تليفونك، ولو الحساب موجود هنبعتلك لينك تعيّن بيه باسورد جديد.</p>'
+    if err:
+        body += '<div class=err>' + html.escape(err) + '</div>'
+    if msg:
+        body += '<div class=ok>' + html.escape(msg) + '</div>'
+    body += '<form method=POST action=/forgot><label>الإيميل أو التليفون</label><input name=ident required>'
+    body += '<button class=btn type=submit>ابعتلي لينك الاستعادة</button></form>'
+    body += '<p class=hint style="margin:14px 0 0"><a href="/login" style="color:#b23a0b;font-weight:800">رجوع للدخول</a></p></div>'
+    return acct_page("نسيت الباسورد - رفيق", body)
+
+
+def acct_reset_page(token, err=""):
+    body = '<div class=card><h1>باسورد جديد</h1>'
+    if err:
+        body += '<div class=err>' + html.escape(err) + '</div>'
+    body += '<form method=POST action=/reset><input type=hidden name=t value="' + html.escape(token) + '">'
+    body += '<label>الباسورد الجديد</label><input name=pw type=password required minlength=6 maxlength=100 autocomplete=new-password>'
+    body += '<label>تأكيد الباسورد</label><input name=pw2 type=password required minlength=6 maxlength=100 autocomplete=new-password>'
+    body += '<button class=btn type=submit>حفظ الباسورد</button></form></div>'
+    return acct_page("باسورد جديد - رفيق", body)
+
+
+def acct_account_page(a, rows, msg="", new_code=""):
+    body = '<div class=card><h1>أهلاً ' + html.escape(a.get("name") or a.get("email") or "بيك") + ' 👋</h1>'
+    body += '<p class=hint>دي صفحة حسابك: كود النشاط، لينك البوت، كود الودجت، وتعديل بياناتك في أي وقت.</p>'
+    if msg:
+        body += '<div class=ok>' + html.escape(msg) + '</div>'
+    body += '<form method=POST action=/acct/logout><button class="btn alt" type=submit>خروج</button></form></div>'
+    if not rows:
+        body += '<div class=card><p class=hint>مفيش نشاط على الحساب ده لسه.</p><a class=btn href="/signup">اعمل نشاط</a></div>'
+    for code, c in rows:
+        link = "https://t.me/" + BOT_USERNAME + "?start=" + code
+        snip = widget_snippet(code, c)
+        kind = c.get("kind") or "business"
+        body += '<div class=card>'
+        body += '<h2>' + html.escape(c.get("name", "")) + ' <span class="badge' + (" p" if kind == "personal" else "") + '">' + ("شخصي" if kind == "personal" else "تجاري") + '</span></h2>'
+        if new_code and new_code == code:
+            body += '<div class=ok>النشاط ده اتسجل واتفعّل دلوقتي ✅</div>'
+        body += '<div class=kv><b>الكود:</b><span style="font-weight:900;letter-spacing:1px;color:#b23a0b">' + code + '</span></div>'
+        body += '<div class=kv><b>لينك البوت:</b></div><code>' + html.escape(link) + '</code>'
+        body += '<div class=kv><button class=copy type=button data-copy="' + html.escape(link) + '">نسخ اللينك</button></div>'
+        body += '<div class=kv><b>كود الودجت (حطه قبل نهاية body في موقعك):</b></div><code>' + html.escape(snip) + '</code>'
+        body += '<div class=kv><button class=copy type=button data-copy="' + html.escape(snip) + '">نسخ الكود</button></div>'
+        body += '<details><summary>تعديل بيانات ' + html.escape(c.get("name", "")) + '</summary>'
+        body += '<form method=POST action=/acct/save><input type=hidden name=code value="' + code + '">'
+        body += '<label>اسم النشاط</label><input name=name required maxlength=80 value="' + html.escape(c.get("name", "")) + '">'
+        body += '<label>اسمك</label><input name=owner_name maxlength=60 value="' + html.escape(c.get("owner_name", "")) + '">'
+        body += '<label>البيانات اللي رفيق بيرد بيها</label><textarea name=facts required minlength=20 maxlength=4000>' + html.escape(c.get("facts", "")) + '</textarea>'
+        body += '<label>أسلوب الردود</label><input name=style maxlength=200 value="' + html.escape(c.get("style", "")) + '">'
+        body += '<label>آيدي تليجرام للتحويل (اختياري)</label><input name=telegram maxlength=30 value="' + html.escape(c.get("escalate_to", "")) + '">'
+        body += '<button class=btn type=submit>حفظ التعديلات</button></form></details>'
+        body += '</div>'
+    body += '<div class=card><a class=btn href="/signup">أضف نشاط تاني</a></div>'
+    body += ('<script>document.querySelectorAll("button[data-copy]").forEach(function(b){b.onclick=function(){'
+             'var t=b.getAttribute("data-copy");if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t);}'
+             'var o=b.textContent;b.textContent="اتنسخ ✓";setTimeout(function(){b.textContent=o;},1500);};});</script>')
+    return acct_page("حسابي - رفيق", body)
+
+
+def acct_handle(h, method, path, raw):
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
+    ip = (h.headers.get("X-Rafeeq-Client-IP") or "").strip()[:45] or (h.client_address[0] if h.client_address else "?")
+
+    def send(code, body, cookie=None):
+        h._send(code, body, "text/html; charset=utf-8", [("Set-Cookie", cookie)] if cookie else None)
+
+    def go(loc, cookie=None):
+        h._send(302, "", "text/html; charset=utf-8", [("Location", loc)] + ([("Set-Cookie", cookie)] if cookie else []))
+
+    if method == "GET":
+        if path == "/signup":
+            send(200, acct_signup_page((q.get("kind") or ["business"])[0]))
+            return True
+        if path == "/login":
+            ok = "تم تعيين الباسورد، ادخل بالباسورد الجديد." if q.get("reset") else ""
+            send(200, acct_login_page(ok=ok))
+            return True
+        if path == "/forgot":
+            send(200, acct_forgot_page())
+            return True
+        if path == "/reset":
+            tok = (q.get("t") or [""])[0]
+            if not acct_reset_valid(tok):
+                send(200, acct_forgot_page(err="لينك الاستعادة مش صحيح أو انتهت صلاحيته. اطلب واحد جديد."))
+            else:
+                send(200, acct_reset_page(tok))
+            return True
+        if path == "/account":
+            a = acct_current(h)
+            if not a:
+                go("/login")
+                return True
+            rows = []
+            for code in acct_clients(a["id"]):
+                c = get_client(code)
+                if c:
+                    rows.append((code, c))
+            msg = "التعديلات اتحفظت ✅" if q.get("saved") else ""
+            send(200, acct_account_page(a, rows, msg, (q.get("new") or [""])[0]))
+            return True
+        return False
+
+    if method != "POST":
+        return False
+    if path not in ("/signup", "/login", "/acct/logout", "/acct/save", "/forgot", "/reset"):
+        return False
+
+    form = urllib.parse.parse_qs(raw.decode("utf-8", "replace"))
+
+    def f1(k):
+        return (form.get(k, [""])[0] or "").strip()
+
+    if path == "/signup":
+        kind = "personal" if f1("kind") == "personal" else "business"
+        name = f1("name")[:80]
+        owner = f1("owner_name")[:60] or name
+        facts = f1("facts")[:4000]
+        style = f1("style")[:200]
+        telegram = f1("telegram")[:30]
+        email = f1("email").lower()[:120]
+        phone = re.sub(r"[^0-9]", "", f1("phone"))[:20]
+        pw, pw2 = f1("pw"), f1("pw2")
+        vals = {"name": name, "owner_name": f1("owner_name")[:60], "facts": facts, "style": style, "telegram": telegram, "email": email, "phone": phone}
+        if not ip_allow(ip, "signup", 3, 3600):
+            send(429, acct_signup_page(kind, "محاولات تسجيل كتير من الشبكة دي. جرب تاني بعد ساعة.", vals))
+            return True
+        if not name or not facts or len(facts) < 20:
+            send(400, acct_signup_page(kind, "لازم الاسم وبيانات كاملة (٢٠ حرف على الأقل).", vals))
+            return True
+        if not email and not phone:
+            send(400, acct_signup_page(kind, "لازم إيميل أو رقم تليفون عشان تقدر تدخل تاني.", vals))
+            return True
+        if len(pw) < 6:
+            send(400, acct_signup_page(kind, "الباسورد لازم ٦ حروف على الأقل.", vals))
+            return True
+        if pw != pw2:
+            send(400, acct_signup_page(kind, "الباسورد وتأكيده مش زي بعض.", vals))
+            return True
+        if (email and acct_by_ident(email)) or (phone and acct_by_ident(phone)):
+            send(400, acct_signup_page(kind, "فيه حساب بالإيميل أو الرقم ده بالفعل. ادخل من صفحة الدخول.", vals))
+            return True
+        mk = {"name": [name], "owner_name": [owner], "facts": [facts], "style": [style], "escalate_to": [telegram]}
+        code, client, err = make_client(mk)
+        if err or not client:
+            send(400, acct_signup_page(kind, err or "حصلت مشكلة في التسجيل.", vals))
+            return True
+        a = acct_create(email, phone, pw, name, telegram)
+        client["kind"] = kind
+        client["account_id"] = a["id"]
+        client["email"] = email
+        client["phone"] = phone
+        save_client(code, client)
+        acct_link_client(a["id"], code)
+        acct_notify_owner("🆕 حساب جديد (" + ("شخصي" if kind == "personal" else "تجاري") + "): " + name
+                          + " — كود " + code + " — " + (email or phone))
+        go("/account?new=" + code, acct_start_session(a))
+        return True
+
+    if path == "/login":
+        ident, pw = f1("ident"), f1("pw")
+        if not ip_allow(ip, "login", 20, 3600):
+            send(429, acct_login_page("محاولات دخول كتيرة. جرب تاني بعد ساعة.", ident=ident))
+            return True
+        a = acct_by_ident(ident)
+        if not a or not acct_check(pw, a.get("pw")):
+            send(200, acct_login_page("الإيميل/الرقم أو الباسورد مش صح.", ident=ident))
+            return True
+        go("/account", acct_start_session(a))
+        return True
+
+    if path == "/acct/logout":
+        go("/login", "rf_acct=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+        return True
+
+    if path == "/acct/save":
+        a = acct_current(h)
+        if not a:
+            go("/login")
+            return True
+        code = f1("code")
+        c = get_client(code)
+        if not c or c.get("account_id") != a["id"]:
+            send(403, acct_page("مش مسموح", "<div class=card><p class=hint>النشاط ده مش على حسابك.</p><a class=btn href='/account'>رجوع</a></div>"))
+            return True
+        nm, ow = f1("name")[:80], f1("owner_name")[:60]
+        fx, st, tg = f1("facts")[:4000], f1("style")[:200], f1("telegram")[:30]
+        if not nm or len(fx) < 20:
+            go("/account")
+            return True
+        c["name"] = nm
+        c["owner_name"] = ow or nm
+        c["facts"] = fx
+        c["style"] = st
+        c["escalate_to"] = re.sub(r"[^0-9]", "", tg)[:30] if re.match(r"^[1-9][0-9]{5,15}$", re.sub(r"[^0-9]", "", tg)) else ""
+        c["start_message"] = "أهلاً بيك 👋 أنا رفيق، مساعد " + c["owner_name"] + " في " + c["name"] + ". اسألني عن أي حاجة عن " + c["name"] + " وأنا أرد عليك."
+        save_client(code, c)
+        go("/account?saved=1")
+        return True
+
+    if path == "/forgot":
+        if not ip_allow(ip, "forgot", 5, 3600):
+            send(429, acct_forgot_page(err="محاولات كتيرة. جرب تاني بعد ساعة."))
+            return True
+        ident = f1("ident")
+        a = acct_by_ident(ident)
+        if a:
+            tok = secrets.token_urlsafe(24)
+            store_set("rafeeq:reset:" + tok, json.dumps({"a": a["id"], "t": int(time.time())}))
+            link = PUBLIC_URL + "/reset?t=" + tok
+            tg = (a.get("telegram") or "").strip()
+            if tg:
+                try:
+                    call(TG + "/sendMessage", {"chat_id": tg, "text": "لينك استعادة باسورد حسابك في رفيق (صالح ساعة):\n" + link})
+                except Exception:
+                    pass
+            acct_notify_owner("🔑 طلب استعادة باسورد: " + (a.get("email") or a.get("phone")) + "\n" + link)
+        send(200, acct_forgot_page(msg="لو البيانات صح، بعتنالك لينك استعادة على تليجرام. لو مفيش تليجرام مربوط، كلّمنا وهنساعدك."))
+        return True
+
+    if path == "/reset":
+        tok, pw, pw2 = f1("t"), f1("pw"), f1("pw2")
+        raw_s = store_get("rafeeq:reset:" + tok) if tok else None
+        if not acct_reset_valid(tok):
+            send(200, acct_forgot_page(err="لينك الاستعادة مش صحيح أو انتهت صلاحيته."))
+            return True
+        if len(pw) < 6 or pw != pw2:
+            send(400, acct_reset_page(tok, "الباسورد لازم ٦ حروف على الأقل ويكون زي التأكيد."))
+            return True
+        try:
+            s = json.loads(raw_s)
+        except Exception:
+            s = {}
+        a = acct_get(s.get("a"))
+        if not a:
+            send(200, acct_forgot_page(err="الحساب مش موجود."))
+            return True
+        a["pw"] = acct_hash(pw)
+        acct_save(a)
+        store_set("rafeeq:reset:" + tok, "")
+        go("/login?reset=1")
+        return True
+
+    return False
+
+
+def acct_reset_valid(tok):
+    if not tok:
+        return False
+    raw = store_get("rafeeq:reset:" + tok)
+    if not raw:
+        return False
+    try:
+        s = json.loads(raw)
+    except Exception:
+        return False
+    return (time.time() - (s.get("t") or 0)) < 3600 and bool(acct_get(s.get("a")))
+
+
+
 class H(BaseHTTPRequestHandler):
-    def _send(self, code, body, ctype="text/html; charset=utf-8"):
+    def _send(self, code, body, ctype="text/html; charset=utf-8", extra=None):
         data = body.encode("utf-8") if isinstance(body, str) else body
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        for _k, _v in (extra or []):
+            self.send_header(_k, _v)
         self.end_headers()
         self.wfile.write(data)
 
@@ -5553,6 +6031,12 @@ class H(BaseHTTPRequestHandler):
                     return
             except Exception as _e:
                 print("webapp GET err", type(_e).__name__, str(_e)[:120], flush=True)
+        if path in ("/signup", "/login", "/forgot", "/reset", "/account"):
+            try:
+                if acct_handle(self, "GET", path, None):
+                    return
+            except Exception as _e:
+                print("acct GET err", type(_e).__name__, str(_e)[:140], flush=True)
         if path == "/register":
             self._send(200, register_page())
             return
@@ -5581,6 +6065,12 @@ class H(BaseHTTPRequestHandler):
                     return
             except Exception as _e:
                 print("webapp POST err", type(_e).__name__, str(_e)[:120], flush=True)
+        if path in ("/signup", "/login", "/acct/logout", "/acct/save", "/forgot", "/reset"):
+            try:
+                if acct_handle(self, "POST", path, raw):
+                    return
+            except Exception as _e:
+                print("acct POST err", type(_e).__name__, str(_e)[:140], flush=True)
         if path == "/register":
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             wants_json = (qs.get("format") or [""])[0].lower() == "json"
