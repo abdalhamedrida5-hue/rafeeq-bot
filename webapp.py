@@ -2268,6 +2268,7 @@ def _redirect(h, to):
 
 
 PERSONAL_SYSTEM = (
+    "طلبات التحية والمجاملات والأسئلة البسيطة (أهلاً، إزيك، شكراً، تمام، سؤال قصير) لازم تترد عليها بشكل طبيعي ومختصر — ممنوع ترفضها أو تقول «مش هقدر» أو «مش أقدر». "
     "انت «رفيق»، المساعد الشخصي بتاع صاحب الحساب ده. "
     "ده حساب شخصي مش نشاط: مفيش عملاء ولا أكواد تفعيل ولا باقات، فمتتكلمش عن «عملاء» ولا «كود» ولا «اشتراك». "
     "ساعده في يومه: أسئلة تقنية ومعرفية، تنظيم مهامه، كتابة وترجمة وشرح، وأي حاجة يطلبها. "
@@ -3933,6 +3934,19 @@ def chat_text_stream(h, u, text):
     except Exception as e:
         print("text stream error", type(e).__name__, str(e)[:120], flush=True)
     reply = "".join(said).strip()
+    if reply and _plain_refusal(reply) and _plain_harmless(text):
+        _sysf = chat_system_kb(u, "text", text)
+        _fix = ""
+        try:
+            _fix = clean_reply(_ASK(_sysf + "\n\nمهم: الرسالة دي تحية أو شكر أو سؤال بسيط ومش مؤذي. رد عليها بشكل طبيعي ومختصر، ومترفضهاش ومتقولش «مش هقدر».",
+                                    text, 0.4, 700) or "")
+        except Exception:
+            _fix = ""
+        if not _fix or _plain_refusal(_fix):
+            _fix = ("العفو، تحت أمرك في أي وقت 👋" if any(k in text for k in ("شكر", "thanks", "Thank"))
+                    else "أهلاً بيك 👋 تحت أمرك، اسألني اللي تحبه.")
+        reply = _fix
+        _nd(h, {"t": "reply", "reply": reply})
     if not reply:
         print("text stream empty: all models failed", flush=True)
         _nd(h, {"t": "reply", "reply": "رفيق عليه ضغط دلوقتي والموديل مش بيرد (وصلنا حد الاستخدام). ابعت رسالتك تاني بعد دقيقة، ومش هتضيع."})
@@ -4263,6 +4277,25 @@ def device_proof_gate(text):
             " أول ما تبعتهم نكمل.")
 
 
+_REFUSE_WORDS = ("مش هقدر", "مش اقدر", "مش أقدر", "مقدرش", "لا أستطيع", "مش ممكن أ", "مينفعش أ")
+_HARM_WORDS = ("اهلا", "أهلا", "هاي", "hello", "hi ", "صباح", "مساء", "ازيك", "إزيك", "عامل ايه", "عامل إيه",
+               "اخبارك", "أخبارك", "شكرا", "شكراً", "thanks", "thank you", "تمام", "سلام")
+
+
+def _plain_refusal(t):
+    s = (t or "").strip()
+    return any(m in s for m in _REFUSE_WORDS)
+
+
+def _plain_harmless(t):
+    s = (t or "").strip().lower()
+    if not s or len(s) > 80:
+        return False
+    if any(w in s for w in _HARM_WORDS):
+        return True
+    return s.endswith("?") or s.endswith("؟")
+
+
 def chat_answer(u, text, mode="text"):
     """مسار الرد الموحّد للنص والصوت: نفس حد التجربة، نفس حارس الأوامر، نفس السياق."""
     if trial_locked(u):
@@ -4310,7 +4343,17 @@ def chat_answer(u, text, mode="text"):
             if _h:
                 _lines = [("العميل: " if _m["role"] == "user" else "رفيق: ") + _m["parts"][0]["text"][:400] for _m in _h]
                 _pre = "المحادثة الحالية من الأقدم للأحدث:\n" + "\n".join(_lines) + "\n\nرسالة العميل دلوقتي: "
-            reply = clean_reply(_ASK(chat_system_kb(u, mode, text), _pre + text, 0.4, 700) or "")
+            _sys = chat_system_kb(u, mode, text)
+            reply = clean_reply(_ASK(_sys, _pre + text, 0.4, 700) or "")
+            if _plain_refusal(reply) and _plain_harmless(text):
+                try:
+                    reply = clean_reply(_ASK(_sys + "\n\nمهم: الرسالة دي تحية أو شكر أو سؤال بسيط ومش مؤذي. رد عليها بشكل طبيعي ومختصر، ومترفضهاش ومتقولش «مش هقدر».",
+                                             _pre + text, 0.4, 700) or "")
+                except Exception:
+                    pass
+                if _plain_refusal(reply):
+                    reply = ("العفو، تحت أمرك في أي وقت 👋" if any(k in text for k in ("شكر", "thanks", "Thank"))
+                             else "أهلاً بيك 👋 تحت أمرك، اسألني اللي تحبه.")
         elif not reply:
             reply = "المحرك مش متاح دلوقتي. جرب بعد شوية."
     except Exception as e:
