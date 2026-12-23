@@ -3459,7 +3459,7 @@ button{margin-top:18px;background:#238636;color:#fff;border:0;border-radius:8px;
 </style></head><body><div class="wrap">
 <div class="tabs"><span class="tab on">نشاط</span><a class="tab" href="/?kind=personal">حساب شخصي</a></div>
 <h1>سجّل نشاطك في رفيق</h1>
-<p class="sub">اكتب بيانات نشاطك، ورفيق هيرد على عملائك بالنيابة عنك، وتاخد كود تحطه في موقعك. بنراجع كل طلب قبل التفعيل.</p>
+<p class="sub">اكتب بيانات نشاطك، ورفيق هيرد على عملائك بالنيابة عنك، وتاخد كود تحطه في موقعك. النشاط بيتفعّل على طول بعد التسجيل.</p>
 <form method="POST" action="/register">
 <label>اسم النشاط</label><input name="name" required maxlength="80" placeholder="مثال: مطعم النوبارية">
 <label>اسمك</label><input name="owner_name" required maxlength="60" placeholder="مثال: عبد الحميد">
@@ -3480,12 +3480,12 @@ RESULT_PAGE = """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="u
 <style>body{font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;background:#0d1117;color:#e6edf3;margin:0;padding:24px;line-height:1.8}
 .wrap{max-width:680px;margin:0 auto}h1{font-size:22px}code{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px;display:block;white-space:pre-wrap;word-break:break-all;direction:ltr;text-align:left;font-size:13px}
 a{color:#58a6ff}.note{color:#8b949e;font-size:14px}</style></head><body><div class="wrap">
-<h1>طلبك اتسجل ✅</h1>
-<p>استلمنا بيانات <b>__NAME__</b>، وهنراجع الطلب قبل ما نفعّل النشاط.</p>
-<p class="note">لحد ما نفعّله، رفيق مش هيرد على عملاء النشاط ده. بنراجع كل الطلبات بنفسنا عشان نتأكد إن الردود صح.</p>
+<h1>نشاطك اتسجل واتفعّل ✅</h1>
+<p>استلمنا بيانات <b>__NAME__</b>، والنشاط شغال من دلوقتي.</p>
+<p class="note">رفيق بيرد على عملاء نشاطك على طول بالبيانات اللي كتبتها. لو عايز تعدّل أي حاجة في البيانات، كلّمنا وهنظبطها.</p>
 <p>كودك: <b>__CODE__</b> — احتفظ بيه.</p>
-<p>١. لينك البوت على تليجرام (هيشتغل بعد التفعيل):</p><code>__LINK__</code>
-<p>٢. كود الودجت لموقعك (حطه قبل نهاية body، ويشتغل بعد التفعيل):</p><code>__SNIPPET__</code>
+<p>١. لينك البوت على تليجرام (شغال دلوقتي):</p><code>__LINK__</code>
+<p>٢. كود الودجت لموقعك (حطه قبل نهاية body):</p><code>__SNIPPET__</code>
 </div></body></html>"""
 
 WIDGET_JS = """(function(){
@@ -3526,13 +3526,18 @@ def make_client(form):
         "escalate_to": (re.sub(r"[^0-9]", "", esc) if re.match(r"^[1-9][0-9]{5,15}$", re.sub(r"[^0-9]", "", esc)) else ""),
         "start_message": "أهلاً بيك 👋 أنا رفيق، مساعد " + owner_name + " في " + name + ". اسألني عن أي حاجة عن " + name + " وأنا أرد عليك.",
         "created": int(time.time()),
-        "status": "pending",
+        "status": "approved",
     }
     return code, client
 
+def recent_registrations(hours=24):
+    cut = int(time.time()) - hours * 3600
+    return [(code, c) for code, c in all_clients().items() if (c.get("created") or 0) >= cut]
+
+
 def register(form):
-    if len(pending_clients()) >= 25:
-        return None, None, "فيه طلبات تسجيل كتير مستنية المراجعة دلوقتي. جرب تاني بعد شوية."
+    if len(recent_registrations(24)) >= 50:
+        return None, None, "فيه تسجيلات كتير في آخر ٢٤ ساعة. جرب تاني بعد شوية."
     code, client = make_client(form)
     if not code:
         return None, None, client
@@ -3553,7 +3558,7 @@ def register(form):
     for oid in sorted(OWNER_IDS):
         try:
             warn = "" if store_ready() else "\n⚠️ التخزين مش متظبط (Upstash)، النشاط ده ممكن يضيع لو السيرفر عمل restart."
-            call(f"{TG}/sendMessage", {"chat_id": oid, "text": "🆕 نشاط جديد سجل في رفيق: " + client["name"] + " — كود " + code + ((" — آيدي " + client["escalate_to"]) if client["escalate_to"] else " (من غير آيدي، التحويل هيروح لعبد الحميد)") + "\nمستني موافقتك: /approve " + code + " أو /reject " + code + warn})
+            call(f"{TG}/sendMessage", {"chat_id": oid, "text": "🆕 نشاط جديد اتسجل واتفعّل تلقائيًا في رفيق: " + client["name"] + " — كود " + code + ((" — آيدي " + client["escalate_to"]) if client["escalate_to"] else " (من غير آيدي، التحويل هيروح لعبد الحميد)") + "\nشغال من دلوقتي. لو مش عايزه: /reject " + code + warn})
         except Exception as e:
             print("new client notify error", type(e).__name__, flush=True)
     print("registered", code, client["name"], flush=True)
