@@ -5890,9 +5890,9 @@ def acct_handle(h, method, path, raw):
             send(400, acct_signup_page(kind, "فيه حساب بالإيميل أو الرقم ده بالفعل. ادخل من صفحة الدخول.", vals))
             return True
         mk = {"name": [name], "owner_name": [owner], "facts": [facts], "style": [style], "escalate_to": [telegram]}
-        code, client, err = make_client(mk)
-        if err or not client:
-            send(400, acct_signup_page(kind, err or "حصلت مشكلة في التسجيل.", vals))
+        code, client = make_client(mk)
+        if not code or not client:
+            send(400, acct_signup_page(kind, client or "حصلت مشكلة في التسجيل.", vals))
             return True
         a = acct_create(email, phone, pw, name, telegram)
         client["kind"] = kind
