@@ -6102,6 +6102,112 @@ def acct_reset_valid(tok):
 
 
 
+# ---------- Messenger (صفحة فيسبوك) webhook ----------
+# الإعدادات بتتحفظ في app_settings بمفاتيح messenger_* (أو متغيرات البيئة MESSENGER_*).
+# مفاتيح متوقعة: messenger_verify_token / messenger_page_token / messenger_client_key
+_MSG_SEEN = {}
+_MSG_LOCK = threading.Lock()
+
+
+def _msg_cfg(k, default=""):
+    """إعداد مسنجر: إعدادات الموقع الأول، وبعدها متغيرات البيئة."""
+    w = globals().get("_webapp")
+    if w is not None:
+        try:
+            v = w.setting_get("messenger_" + k, "")
+            if v:
+                return v
+        except Exception as e:
+            print("messenger cfg", k, type(e).__name__, str(e)[:80], flush=True)
+    return os.environ.get("MESSENGER_" + k.upper(), default) or default
+
+
+def _msg_seen(mid):
+    """منع الرد مرتين على نفس الرسالة (ميتا بتعيد الإرسال لو الرد اتأخر)."""
+    if not mid:
+        return True
+    now = time.time()
+    with _MSG_LOCK:
+        if mid in _MSG_SEEN:
+            return False
+        _MSG_SEEN[mid] = now
+        if len(_MSG_SEEN) > 3000:
+            for _k in [k for k, v in list(_MSG_SEEN.items()) if now - v > 3600]:
+                _MSG_SEEN.pop(_k, None)
+    return True
+
+
+def _fb_send(psid, text, token):
+    body = json.dumps({"recipient": {"id": psid},
+                       "messaging_type": "RESPONSE",
+                       "message": {"text": text[:1900]}}, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        "https://graph.facebook.com/v21.0/me/messages?access_token=" + urllib.parse.quote(token),
+        data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return r.status
+
+
+def _msg_event(ev):
+    """حدث واحد من ماسنجر: نفس عقل رفيق يرد، والرد يتبعت للعميل على الصفحة."""
+    try:
+        m = ev.get("message") or {}
+        if m.get("is_echo"):
+            return
+        psid = str((ev.get("sender") or {}).get("id") or "")
+        mid = str(m.get("mid") or "")
+        text = (m.get("text") or "").strip()
+        if not text:
+            pb = ev.get("postback") or {}
+            if pb:
+                text = (pb.get("title") or "أهلاً").strip()
+                mid = mid or str(pb.get("mid") or "")
+        if not psid or not text:
+            return
+        if not _msg_seen(mid):
+            return
+        token = _msg_cfg("page_token")
+        key = _msg_cfg("client_key")
+        if not token or not key:
+            print("messenger: الإعداد ناقص (page_token/client_key)", flush=True)
+            return
+        out = api_chat({"key": key, "session": "fb:" + psid, "text": text})
+        reply = (out or {}).get("reply") or ""
+        if reply:
+            st = _fb_send(psid, reply, token)
+            print("messenger", psid, "sent", st, reply[:100].replace("\n", " "), flush=True)
+    except Exception as e:
+        print("messenger event err", type(e).__name__, str(e)[:160], flush=True)
+
+
+def messenger_get(h, qs):
+    """تحقق ميتا من الـ webhook: بنرجّع hub.challenge لو التوكن مطابق."""
+    mode = (qs.get("hub.mode") or [""])[0]
+    tok = (qs.get("hub.verify_token") or [""])[0]
+    ch = (qs.get("hub.challenge") or [""])[0]
+    want = _msg_cfg("verify_token")
+    if mode == "subscribe" and want and secrets.compare_digest(tok, want):
+        h._send(200, ch, "text/plain; charset=utf-8")
+        print("messenger: webhook verified", flush=True)
+        return
+    h._send(403, "forbidden", "text/plain; charset=utf-8")
+
+
+def messenger_post(h, raw):
+    """إشعارات الصفحة: بنرد 200 فورًا (ميتا بتطلب أقل من 5 ثواني) وبعدها نعالج في ثريد."""
+    try:
+        body = json.loads(raw.decode("utf-8", "replace") or "{}")
+    except Exception:
+        body = {}
+    if (body.get("object") or "") != "page":
+        h._send(404, "not found", "text/plain; charset=utf-8")
+        return
+    h._send(200, "EVENT_RECEIVED", "text/plain; charset=utf-8")
+    for ent in (body.get("entry") or []):
+        for ev in (ent.get("messaging") or []):
+            threading.Thread(target=_msg_event, args=(ev,), daemon=True).start()
+
+
 class H(BaseHTTPRequestHandler):
     def _send(self, code, body, ctype="text/html; charset=utf-8", extra=None):
         data = body.encode("utf-8") if isinstance(body, str) else body
@@ -6120,6 +6226,9 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urllib.parse.urlparse(self.path).path
+        if path == "/messenger/webhook":
+            messenger_get(self, urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query))
+            return
         if _webapp is not None:
             try:
                 if _webapp.handle(self, "GET", path, None):
@@ -6154,6 +6263,9 @@ class H(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b""
+        if path == "/messenger/webhook":
+            messenger_post(self, raw)
+            return
         if _webapp is not None:
             try:
                 if _webapp.handle(self, "POST", path, raw):
