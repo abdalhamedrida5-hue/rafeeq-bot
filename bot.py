@@ -6110,7 +6110,7 @@ _MSG_LOCK = threading.Lock()
 
 
 def _msg_cfg(k, default=""):
-    """إعداد مسنجر: إعدادات الموقع الأول، وبعدها متغيرات البيئة."""
+    """إعداد مسنجر: إعدادات الموقع، وبعدها إعدادات المخزن (rafeeq:setting:*)، وبعدها متغيرات البيئة."""
     w = globals().get("_webapp")
     if w is not None:
         try:
@@ -6119,6 +6119,12 @@ def _msg_cfg(k, default=""):
                 return v
         except Exception as e:
             print("messenger cfg", k, type(e).__name__, str(e)[:80], flush=True)
+    try:
+        v = get_setting("messenger_" + k, "")
+        if v:
+            return v
+    except Exception as e:
+        print("messenger cfg store", k, type(e).__name__, str(e)[:80], flush=True)
     return os.environ.get("MESSENGER_" + k.upper(), default) or default
 
 
