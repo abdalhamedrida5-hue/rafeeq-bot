@@ -5577,7 +5577,7 @@ def widget_needs_web(text, client):
         return False
     low = (text or "").lower()
     # سؤال عن النشاط نفسه: يجاوب من بياناته، مفيش نت
-    if any(k in low for k in ("عندكم", "عندك", "إنتو", "انتو", "بتاعكم", "خدماتكم", "شركتكم", "نشاطكم")):
+    if any(k in low for k in ("عندكم", "عندك", "إنتو", "انتو", "بتاعكم", "خدماتكم", "شركتكم", "نشاطكم", "do you", "are you", "you deliver", "your delivery", "your shop", "your store", "your company")):
         return False
     facts = (client.get("facts") or "").lower()
     toks = [t for t in re.findall(r"[\u0600-\u06FFA-Za-z0-9]{3,}", low) if t not in WEB_STOP]
@@ -6412,6 +6412,7 @@ if __name__ == "__main__":
     threading.Thread(target=rem_loop, daemon=True).start()
     threading.Thread(target=daily_loop, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), H).serve_forever()
+
 
 
 
