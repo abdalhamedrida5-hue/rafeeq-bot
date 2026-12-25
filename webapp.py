@@ -2665,6 +2665,14 @@ LANG_RULES = """
 """
 
 
+BUSINESS_DATA_RULE = """
+## مفيش بيانات نشاط (قاعدة إلزامية)
+- انت مش معاك أي بيانات عن نشاط أو شركة أو خدمة: مفيش مناطق توصيل، ولا مواعيد عمل، ولا أسعار، ولا سياسة شحن أو استرجاع أو ضمان.
+- أي سؤال عن حاجة من دي: قول في سطر واحد إنك مش متأكد وإن صاحب النشاط يأكد المعلومة، واسأل سؤال واحد مفيد لو ينفع.
+- ممنوع تمامًا تقول «أيوه بنوصّل» أو «لأ مش بنوصّل» أو تخترع رقم أو سياسة من دماغك.
+"""
+
+
 def chat_system(u, mode="text"):
     """سياق المحادثة حسب هوية المتحدث ونوع الرسالة (نص/صوت)."""
     if owner_only(u):
@@ -2676,7 +2684,7 @@ def chat_system(u, mode="text"):
     return (base + "\n" + EGYPTIAN_STYLE + "\n" + REPLY_RULES + today_line()
             + (("\n" + VOICE_STYLE) if mode == "voice" else "")
             + mem_block_said(u["id"])
-            + "\n" + LANG_RULES + "\n" + CONFIDENTIAL_RULES)
+            + "\n" + LANG_RULES + "\n" + CONFIDENTIAL_RULES + "\n" + BUSINESS_DATA_RULE)
 
 # ===== الصوت: فهم الرسائل الصوتية + الرد بصوت مصري =====
 # نفس الأصوات المصرية المستخدمة في بوت تليجرام: سلمى (ست) وشاكر (راجل).
@@ -5164,6 +5172,7 @@ def _handle(h, method, path, raw):
         return True
 
     return False
+
 
 
 
