@@ -5579,9 +5579,12 @@ def widget_needs_web(text, client):
     toks = [t for t in re.findall(r"[\u0600-\u06FFA-Za-z0-9]{3,}", (text or "").lower()) if t not in WEB_STOP]
     if not toks:
         return False
-    # الموضوع الأساسي = أطول كلمة في السؤال. لو النشاط نفسه عنده الكلمة دي يبقى بياناته هي المرجع.
+    # الموضوع الأساسي = أطول كلمة في السؤال (اسم المنتج/الخدمة). لو النشاط عنده الكلمة دي يبقى بياناته هي المرجع.
     toks.sort(key=len, reverse=True)
-    return not any(t in facts for t in toks[:2])
+    subject = toks[0]
+    if len(subject) < 4:
+        return True
+    return subject not in facts
 
 
 def api_chat(data):
