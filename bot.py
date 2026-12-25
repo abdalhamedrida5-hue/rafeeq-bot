@@ -5575,8 +5575,16 @@ def widget_needs_web(text, client):
             return False
     except Exception:
         return False
+    low = (text or "").lower()
+    # سؤال عن النشاط نفسه: يجاوب من بياناته، مفيش نت
+    if any(k in low for k in ("عندكم", "عندك", "إنتو", "انتو", "بتاعكم", "خدماتكم", "شركتكم", "نشاطكم")):
+        return False
     facts = (client.get("facts") or "").lower()
-    toks = [t for t in re.findall(r"[\u0600-\u06FFA-Za-z0-9]{3,}", (text or "").lower()) if t not in WEB_STOP]
+    toks = [t for t in re.findall(r"[\u0600-\u06FFA-Za-z0-9]{3,}", low) if t not in WEB_STOP]
+    GENERIC = {"الاشتراك", "اشتراك", "الباقة", "باقة", "الخدمة", "خدمة", "السعر", "سعر", "الاسعار", "الأسعار",
+               "التكلفة", "تكلفة", "المنتج", "منتج", "الطلب", "الشحن", "شحن", "التوصيل", "توصيل"}
+    if toks and max(toks, key=len) in GENERIC:
+        return False
     if not toks:
         return False
     # الموضوع الأساسي = أطول كلمة في السؤال (اسم المنتج/الخدمة). لو النشاط عنده الكلمة دي يبقى بياناته هي المرجع.
