@@ -5560,6 +5560,28 @@ h1{font-size:20px;margin:0 0 8px}p{color:#555;margin:0 0 6px}.note{color:#8b949e
 <script src="__API__/widget.js" data-key="__KEY__" data-api="__API__"></script>
 </body></html>"""
 
+WEB_STOP = set("""ايه إيه بكام بكم كام سعر أسعار السعر متاح متوفر عندكم عندك في من على عن
+عايز عاوز اعرف أعرف قولي قولى احسن أحسن افضل أفضل ارخص أرخص دلوقتي حاليا النهاردة اليوم
+كام؟ بكام؟ ازاي إزاي هو هي ده دي ممكن لو ولا و يا ال""".split())
+
+
+def widget_needs_web(text, client):
+    """هل السؤال محتاج نت؟ (سعر/مواصفات/توفر/خبر) وبشرط إن بيانات النشاط نفسها مش بتغطيه."""
+    w = globals().get("_webapp")
+    if w is None:
+        return False
+    try:
+        if not w._needs_web(text) or w._is_smalltalk(text):
+            return False
+    except Exception:
+        return False
+    facts = (client.get("facts") or "").lower()
+    toks = [t for t in re.findall(r"[\u0600-\u06FFA-Za-z0-9]{3,}", (text or "").lower()) if t not in WEB_STOP]
+    if not toks:
+        return False
+    return not any(t in facts for t in toks)
+
+
 def api_chat(data):
     key = (data.get("key") or "").strip()[:64]
     session = (data.get("session") or "anon").strip()[:40]
@@ -5577,7 +5599,18 @@ def api_chat(data):
     if not allow("w:" + str(code), session, WIDGET_DAILY):
         return {"reply": "معلش، بعتّ رسايل كتير دلوقتي. جرب تاني بعد شوية."}
     _sys = with_kb(customer_system(client), text)
-    reply = ask_best(("widget", code, session), _sys, text)
+    reply = None
+    if widget_needs_web(text, client):
+        try:
+            _w = globals().get("_webapp")
+            reply = (_w._web_answer(text) or "").strip() or None
+            if reply:
+                print("widget web ok", str(code), reply[:80].replace("\n", " "), flush=True)
+        except Exception as e:
+            print("widget web err", type(e).__name__, str(e)[:100], flush=True)
+            reply = None
+    if not reply:
+        reply = ask_best(("widget", code, session), _sys, text)
     if reply:
         reply = fix_refusal(reply, text, _sys, ("fixw", code, session))
     if reply is None:
