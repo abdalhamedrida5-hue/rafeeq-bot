@@ -5606,6 +5606,9 @@ def api_chat(data):
         try:
             _w = globals().get("_webapp")
             reply = (_w._web_answer(text) or "").strip() or None
+            if not reply and _is_price_q(text):
+                # سؤال سعر والبحث ملقاش مصدر: منخمنش سعر من الذاكرة
+                reply = "مفيش سعر حديث بمصدر موثوق للسؤال ده — مش هديك رقم من غير مصدر. اكتب الموديل والسعة بالظبط وجرب تاني."
             if reply:
                 print("widget web ok", str(code), reply[:80].replace("\n", " "), flush=True)
         except Exception as e:
