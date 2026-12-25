@@ -132,6 +132,9 @@ def customer_system(c, mem=""):
         + c.get("style", "") + "\n\n"
         + "## معلومات " + c["name"] + " (دي بس اللي تعرفها، ممنوع تزيد عليها)\n"
         + c["facts"] + "\n\n"
+        + "## قاعدة إلزامية: أي سؤال مش في المعلومات دي\n"
+        + "- أي سؤال عن حاجة مش مكتوبة فوق عن " + c["name"] + " (مناطق توصيل، مواعيد عمل، شحن، ضمان، استرجاع، فروع): قول في سطر واحد إنك مش متأكد وإن فريق " + c["name"] + " يأكد المعلومة.\n"
+        + "- ممنوع تمامًا تقول «أيوه بنعمل كده» أو «لأ مش بنعمل كده» أو تخترع سياسة أو رقم من دماغك.\n\n"
         + RULES.replace("{owner}", c["owner_name"]).replace("{name}", c["name"])
         + (mem or "")
     )
@@ -6412,6 +6415,7 @@ if __name__ == "__main__":
     threading.Thread(target=rem_loop, daemon=True).start()
     threading.Thread(target=daily_loop, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), H).serve_forever()
+
 
 
 
